@@ -1,366 +1,131 @@
-<p align="center">
-  <img src="python/static/favicon.svg" alt="Tune Tree" width="80" height="80">
-</p>
+# TuneTree Enhanced
 
-<h1 align="center">Tune Tree</h1>
+自托管音乐库整理工具，基于 [me1dinger/tune-tree](https://github.com/me1dinger/tune-tree) 的增强分支。只做一件事：把已经下载好的曲库整理干净——标签、封面、歌词一眼看清，缺的补上，超标的压下去。
 
-<p align="center">
-  <strong>自托管音乐库整理工具</strong>
-</p>
+新版界面在 `/`，六个板块：元数据概况、曲库预览、音乐库、刮削中心、刷洗元数据、任务与日志。原作者界面完整保留在 `/classic`，含歌词打轴、上传下载等全部原有功能。
 
-<p align="center">
-  扫描、浏览、重组本地音乐收藏，提供简洁的 Web 界面。<br>
-  自动读取元数据、检测重复文件、批量整理、批量刮削、封面刷洗、歌词编辑与打轴、定时任务。
-</p>
+## 相比原作改了什么
 
-<p align="center">
-  <a href="#功能特性">功能特性</a> &middot;
-  <a href="#快速开始">快速开始</a> &middot;
-  <a href="#配置">配置</a> &middot;
-  <a href="#api-一览">API 一览</a> &middot;
-  <a href="#命名规则">命名规则</a>
-</p>
+只列会改变使用方式的部分：
 
-***
+- **封面规范合并成一处**。原来"首选边长"和"压缩档"是两套设置，容易互相打架；现在首选边长就是压缩目标，选 1000 就按 1000 写库，选「最高」就不压缩、体积上限与 JPEG 质量一并失效。
+- **「覆盖已有更清晰的封面」变成显式开关**。默认关闭，只补缺失封面；开启后抓到的图无条件覆盖现有封面，即使原图更清晰，画质可能变差，换来的是整套封面风格统一。
+- **刷洗参数与刮削参数彻底分开**。两边各存一份，改刷洗不会影响自动监视，改刮削也不会改变手动刷洗的结果。
+- **库外单文件改为服务端目录浏览**。浏览器拿不到本地文件路径，原来的拖拽只能上传副本，Docker 部署下更是完全不可用；现在点「浏览…」在服务端逐级挑文件，处理的就是原文件，不入库也不移动。
+- **新增 Apple Music 音源**。默认排第一，歌名与艺术家都达到高置信才采纳，否则顺延；它不提供歌词，缺歌词会继续用后面三个音源补。
+- **去掉「新文件自动刷洗」**。自动监视只做入库扫描与刮削，刷洗一律手动触发，避免半夜自动改写标签。
+- **多音乐库**。可建多个库并切换，概况、预览、刮削、刷洗都跟随当前库统计。
 
-## 功能特性
+上游的 TTML 逐字歌词（需自建 [lain-ttml-api](https://github.com/me1dlinger/lain-ttml-api)）完整保留，入口在旧版界面的详情页。
 
-- **目录扫描** -- 递归扫描音乐根目录，增量更新（仅处理变更文件），自动关联艺术家和专辑信息
-- **多音乐库管理** -- 支持创建多个音乐库，切换当前库，设置默认库
-- **Web 浏览** -- 按艺术家、专辑、曲目浏览，单页前端界面
-- **待定文件** -- 列出缺少完整元数据的文件，支持在线编辑元数据
-- **元数据读取** -- 通过 mutagen 提取 ID3v2 / Vorbis Comment 标签、内嵌封面和歌词
-- **元数据刮削** -- 按音源优先级（Apple Music → QQ音乐 → 网易云音乐 → 酷狗音乐）补齐缺失的标签、歌词和封面，支持多源并行搜索与智能匹配评分；Apple Music 仅在歌名与艺术家均高置信时采纳，且需在剩余音源中补歌词
-- **封面规范** -- 统一设置封面首选边长（同时作为压缩目标）、体积上限、JPEG 质量与正方形校验；可选"覆盖已有更清晰的封面"（默认关闭，开启后无条件覆盖，画质可能变差）
-- **封面刷洗** -- 手动入口，可补全缺失封面、升级低清封面、压缩超大封面、规范标签、补全歌词，先预览影响面与可释放空间再执行；参数与刮削中心完全独立
-- **库外单文件** -- 通过服务端目录浏览挑选曲库之外的单曲，检查并处理其封面与标签，文件不入库也不移动，适配 Docker 部署（浏览的是容器内路径）
-- **专辑封面** -- 支持专辑封面自动提取和整理
-- **定时任务** -- 支持定时自动扫描和整理音乐库，可配置执行间隔（最小5分钟），支持手动触发
-- **歌词编辑** -- 支持在线编辑歌词，包括时间轴同步，支持网页加载音乐边听歌边快速编辑时间轴，支持快捷键和自动跳转，支持编辑进度缓存
-- **TTML 逐字歌词** -- 与行级歌词完全独立的一套：自动识别歌词格式并路由到对应编辑器（LRC → 行时间轴，TTML → 逐字工作台），两套搜索互不影响；「歌词搜索」走原有 LRC 源，「TTML」走 [lain-ttml-api](https://github.com/me1dlinger/lain-ttml-api) 搜索 AMLL 逐字库；支持 f/g/h 打轴、整行拖动、翻译与罗马音、AMLL 式逐字预览，保存为歌曲同目录 `.ttml` 边车
-  - 歌词预览按「当前生效的那份」渲染：有 `.ttml` 边车时显示 TTML 正文并标注来源，否则回退到音频内嵌歌词
-  - 结构时间轴随主题自适应，点歌词块会自动滚动列表定位到对应行；播放时高亮当前行并跟随滚动
-- **在线播放** -- 支持在浏览器中直接播放音乐，支持 Range 请求断点续传
-- **文件下载** -- 支持单曲、专辑、艺术家、批量、目录等多种下载方式（单曲直传，多曲自动打包 ZIP）
-- **文件上传** -- 支持音频文件上传，自动处理文件名冲突（跳过、替换、重命名）
-- **文件格式化** -- 预览并执行批量重命名与移动，整理为 `{艺术家}/{专辑}/` 目录结构，支持多艺术家批量操作
-- **艺术家封面** -- 支持上传、刮削、删除艺术家封面图片，自动转换为 JPEG 格式；支持自定义关键词搜索艺术家头像（网易云+QQ音乐双平台，最多各5条结果），双击应用
-- **重复检测** -- 识别音乐库中的重复文件
-- **统计分析** -- 艺术家/专辑统计页面，包含相似艺术家检测、歌曲时间轴树展示
-- **访问控制** -- 基于 Token 的简单认证
+## 界面预览
 
-## 音乐库元数据管理（Studio）
+**元数据概况** —— 封面覆盖率、歌词覆盖率、异常歌曲一眼看到，点击数字直接跳明细。
 
-访问根路径 `/` 即为新的音乐库元数据管理界面（页面品牌为 **TuneTree Enhanced 音乐库元数据管理**），旧版界面保留在 `/classic`（含艺术家视图、歌词打轴、上传下载等全部原有功能）。新版围绕"把曲库整理干净"这一条主线组织，共六个板块：
+![元数据概况](screenshots/studio-overview.jpg)
 
-1. **元数据概况** -- 歌曲总量、封面覆盖率（同时给出实际首数与专辑封面比例）、歌词覆盖率、无法识别的异常歌曲数量；异常数量可点击查看明细（缺标题 / 缺艺术家 / 缺专辑 / 刮削失败 / 文件丢失）。下方补充封面质量（平均边长、低清、缺失、超大）、存储与格式分布、最近任务。
-2. **曲库预览** -- 以子目录为单位展示全部专辑，左侧可按"缺失封面 / 已有封面 / 低清封面 / 超大封面 / 缺失歌词 / 异常歌曲"筛选，支持搜索、排序、分页与多选；点开专辑可查看曲目清单与逐曲标签状况。
-3. **音乐库** -- 多库统一管理：列出全部音乐库（名称、目录、专辑与曲目数量、目录是否可访问），可新增、改名、修改路径、切换当前库、移除索引（不删除磁盘文件）。切换后概况、预览、刮削、刷洗都按新库统计。库外单文件处理已移到「刷洗元数据」的刷洗范围内。
-4. **刮削中心** -- 服务自动监视与自动处理所用的封面规范（封面首选边长、体积上限、正方形校验、覆盖已有更清晰的封面、JPEG 质量）、歌词与标签规则、音源优先级排序。封面首选边长同时就是压缩目标：写库前统一压缩到所选分辨率（选"最高"即不压缩，体积上限与 JPEG 质量随之不生效），不再单独设置压缩档，避免与首选边长重复。封面首选边长表示优先按该分辨率取图，音源没有对应档位时自动向下顺延，不会因缺档拿不到封面。"覆盖已有更清晰的封面"默认关闭：关闭时只补缺失封面，自动监视不会改动已有封面；开启后抓到的封面直接覆盖现有封面，即使现有封面更清晰也被替换，画质可能变差。音源默认顺序为 **Apple Music → QQ音乐 → 网易云音乐 → 酷狗音乐**：Apple Music（iTunes 搜索接口）为首选匹配源，只有歌名与艺术家均达到高置信度才采纳，否则自动顺延下一音源；Apple Music 不提供歌词，命中后缺歌词会按剩余音源顺序补齐。自动监视可独立开关、逐目录启用，并设置检查间隔与新文件入库后是否自动刮削；刷洗一律手动触发，不参与自动监视。
-5. **刷洗元数据** -- 手动整理入口：选择范围（全部曲库 / 当前筛选结果 / 已选专辑 / 异常歌曲 / 库外单文件）与动作（补全缺失封面、升级低清封面、压缩超大封面、规范标签、补全歌词、强制替换、重写内嵌封面），先预览影响面与可释放空间，再一键执行。选择"库外单文件"时，通过「浏览…」在服务端目录中逐级挑选文件（本机部署看到本机路径，Docker 部署看到容器内路径，如 `/music`），也可直接粘贴绝对路径；检查现有标签与封面后单独处理，文件不入库也不移动。目录浏览走只读接口 `/api/studio/fs/list`，仅列目录与受支持的音频文件，不做任何写操作。浏览器无法把本地文件路径交给网页，因此不提供拖拽上传，避免误以为改的是原文件。本页有**完全独立的刷洗参数**（封面目标分辨率、体积上限、JPEG 质量、目录封面与内嵌封面开关、标签规范化开关、歌词覆盖、音源顺序），与刮削中心互不联动，保存后只作用于手动刷洗与库外单文件；自动监视仍沿用刮削中心的设置（"覆盖已有更清晰的封面"也只属于刮削中心）。封面目标分辨率同时也是压缩目标，选"最高"时不压缩、按音源原图保存；想让 1000 像素以上的封面也重取最高画质，把目标分辨率设为"最高"后直接刷洗即可，无需再借助"强制替换"。
-6. **任务进度与日志** -- 后台任务实时进度、逐条处理日志、随时停止；历史任务持久化在 `job_runs` 表，操作日志可筛选与清空。
+**曲库预览** —— 按专辑浏览，左侧按「缺失封面 / 低清 / 超大 / 缺失歌词 / 异常」筛选，卡片上直接标出封面边长。
 
-设置保存在数据库 `app_settings` 表（键名 `studio`），修改后立即生效；封面压缩、标签规范化等本地操作不依赖网络，抓取封面与歌词时按音源顺序依次尝试。Apple Music 走官方 iTunes 搜索接口，结果会统一转为简体中文，并对请求做限流（约 20 次/分钟）与冷却，触发限流时自动顺延后续音源。若采用多进程部署，自动监视与任务进度以单进程为准。
+![曲库预览](screenshots/studio-library.jpg)
 
-## 平台预览
+**刮削中心** —— 封面规范、音源顺序、自动监视集中在一页，右侧实时显示本次刮削的生效参数。
 
-### 艺术家列表及详情
+![刮削中心](screenshots/studio-scrape.jpg)
 
-![艺术家列表及详情](https://files.seeusercontent.com/2026/06/03/ak1H/image1.png)
+**刷洗元数据** —— 先选范围再选动作，预览会给出影响条目数，刷洗参数与刮削完全独立。
 
-### 搜索艺术家头像
+![刷洗元数据](screenshots/studio-wash.jpg)
 
-![搜索艺术家头像](https://files.seeusercontent.com/2026/06/22/lmG5/image_97.png)
+## 功能
 
-### 编辑元数据
+- **扫描与浏览**：递归扫描、增量更新，按艺术家/专辑/曲目浏览，自动关联元数据
+- **曲库体检**：封面覆盖率与质量（平均边长、低清、超大、缺失）、歌词覆盖率、异常歌曲（缺标题/艺术家/专辑、刮削失败、文件丢失）
+- **刮削**：Apple Music → QQ音乐 → 网易云音乐 → 酷狗音乐 顺序匹配，补齐标签、封面、歌词；Apple Music 高置信才采纳
+- **刷洗**：补全缺失封面、升级低清、压缩超大、规范标签、补全歌词；可先预览影响面与可释放空间
+- **库外单文件**：服务端目录浏览挑选，检查并处理单个文件，不入库
+- **多音乐库**：新建、改名、改路径、切换当前库，移除索引不删磁盘文件
+- **任务与日志**：后台任务实时进度、逐条日志、随时停止，历史记录可回看
+- **歌词**：行级歌词在线编辑与打轴（支持边听边打、快捷键、进度缓存）；TTML 逐字歌词搜索、编辑、保存为 `.ttml` 边车
+- **其他**：在线播放（Range）、单曲/专辑/ZIP 下载、上传冲突处理、批量格式化重命名、重复文件检测、相似艺术家检测、艺术家头像刮削、夜间模式
 
-![编辑元数据](https://files.seeusercontent.com/2026/06/12/2bRx/image_52.png)
+## 部署
 
-### 搜索元数据标签
+### Docker（推荐）
 
-![搜索元数据标签](https://files.seeusercontent.com/2026/06/12/Iyo6/image_53.png)
-
-### 搜索歌词、编辑歌词和时间轴
-
-![搜索歌词、编辑歌词和时间轴](https://files.seeusercontent.com/2026/06/03/E4un/image13.png)
-
-### TTML 逐字歌词工作台
-
-行/字两级结构、结构时间轴（点块定位到行）、AMLL 式逐字预览、f/g/h 打轴与整行拖动。
-
-![TTML 逐字歌词工作台](screenshots/ttml-editor.png)
-
-### TTML 歌词搜索
-
-按当前曲目自动搜索 AMLL 逐字库，多个音源可选、右侧可直接预览再应用。
-
-![TTML 歌词搜索](screenshots/ttml-search.png)
-
-### 歌词预览：TTML 优先
-
-详情面板的歌词框会标注来源：有 `.ttml` 边车时展示 TTML 正文（逐行 + 译文），否则回退到音频内嵌歌词。
-
-![歌词预览：TTML 优先](screenshots/ttml-detail-lyrics.png)
-
-### 单艺术家格式化预览
-
-![单艺术家格式化预览](https://files.seeusercontent.com/2026/06/03/5Ira/image14.png)
-
-### 艺术家多选格式化预览
-
-![艺术家多选格式化预览](https://files.seeusercontent.com/2026/06/03/Jeq9/image15.png)
-
-### 目录浏览
-
-![目录浏览](https://files.seeusercontent.com/2026/06/03/yK5w/image2.png)
-
-### 上传文件冲突检测
-
-![上传文件冲突检测](https://files.seeusercontent.com/2026/06/12/Kt7l/image_57.png)
-
-### 批量获取标签
-
-![批量获取标签](https://files.seeusercontent.com/2026/06/03/Ycf6/image21.png)
-
-### 艺术家多选格式化
-
-![艺术家多选格式化](https://files.seeusercontent.com/2026/06/03/Bnl8/image3.png)
-
-### 专辑多选格式化
-
-![专辑多选格式化](https://files.seeusercontent.com/2026/06/03/6xNn/image4.png)
-
-### 统计概览
-
-![统计概览](https://files.seeusercontent.com/2026/06/03/oi2B/image5.png)
-
-### 艺术家统计面板 统计概览
-
-![艺术家统计面板 统计概览](https://files.seeusercontent.com/2026/06/12/Lcz6/image_54.png)
-
-### 艺术家统计面板 相似度检测
-
-![艺术家统计面板 相似度检测](https://files.seeusercontent.com/2026/06/12/7uMt/image_55.png)
-
-
-### 专辑统计面板 统计概览
-
-![专辑统计面板 统计概览](https://files.seeusercontent.com/2026/06/13/maQ8/image_58.png)
-
-### 专辑统计面板 时间轴
-
-![专辑统计面板 时间轴](https://files.seeusercontent.com/2026/06/13/Eon2/image_59.png)
-
-### 重复文件详情
-
-![重复文件详情](https://files.seeusercontent.com/2026/06/03/Ud9d/image6.png)
-
-### 设置面板
-
-![定时任务](https://files.seeusercontent.com/2026/06/12/R4bo/image_56.png)
-
-### 夜间模式
-
-![夜间模式](https://files.seeusercontent.com/2026/06/03/J9me/image7.png)
-
-## 技术栈
-
-| 分类       | 技术                  | 版本    |
-| -------- | ------------------- | ----- |
-| 语言       | Python              | 3.13  |
-| Web 框架   | Flask               | 3.0+  |
-| 模板引擎     | Jinja2              | --    |
-| 数据库      | SQLite3 (WAL mode)  | --    |
-| 音频元数据    | mutagen             | 1.47+ |
-| 图像处理     | Pillow              | 10.0+ |
-| HTTP 客户端 | requests            | 2.31+ |
-| 加密库      | cryptography        | --    |
-| WSGI 服务器 | Gunicorn / Waitress | --    |
-| 进程管理     | Supervisor          | --    |
-
-## 快速开始
-
-### 本地运行
-
-```bash
-# 1. 进入后端目录
-cd python
-
-# 2. 安装依赖
-pip install -r requirements.txt
-
-# 3. 启动（开发模式）
-python app.py
-```
-
-首次启动后进入「音乐库」页面添加曲库路径（支持多库切换），不需要再设置 `MUSIC_ROOT` 环境变量。
-
-浏览器打开 <http://localhost:5000>。未设置 `ACCESS_KEY` 时使用示例值 `tunetree-2026`，本地调试可以，对外提供服务前必须先替换。
-
-### 生产部署
-
-```bash
-# Linux / macOS —— 建议单 worker
-gunicorn wsgi:application -w 1 --threads 8 -b 0.0.0.0:5000
-
-# Windows
-pip install waitress
-waitress-serve --host=0.0.0.0 --port=5000 wsgi:application
-```
-
-> ⚠️ **请使用 `-w 1`（单进程 + 多线程）**
-> 扫描单例锁、任务锁与 APScheduler 调度器都是**进程内**的，多 worker 下会出现：
-> 多个扫描并发写库、取消请求落到错误的 worker、定时任务在每个进程各跑一份（重复刮削/整理）。
-> 若确有原因必须多 worker，请只让一个进程运行调度器：其余进程设置环境变量
-> `TUNE_TREE_DISABLE_SCHEDULER=1`；启动时若检测到多 worker 也会打印对应警告。
-
-### Docker 部署
-
-镜像发布在 GitHub Container Registry（`ghcr.io`），支持 `linux/amd64` 与 `linux/arm64`，由 GitHub Actions 在推送 `v*` 标签或手动触发时自动构建推送。仓库 fork 自上游 `me1dinger/tune-tree`，镜像名对应本仓库，全小写。
+镜像发布在 GHCR：`ghcr.io/roif-x/tune-tree-enhanced`，支持 `linux/amd64` 与 `linux/arm64`。
 
 ```bash
 # 1. 拉取镜像
 docker pull ghcr.io/roif-x/tune-tree-enhanced:latest
 
-# 2. 修改 docker-compose.yml 中的卷挂载路径与 ACCESS_KEY 后启动
+# 2. 准备目录：音乐库挂载点与数据库目录
+mkdir -p ./music ./db
+
+# 3. 修改 docker-compose.yml 中的路径与密钥后启动
 docker compose up -d
 ```
 
-本地构建（未使用 CI 时）：
+访问 `http://localhost:15000`，用 compose 里配置的 `ACCESS_KEY` 登录。
 
-```bash
-docker build -t ghcr.io/roif-x/tune-tree-enhanced:latest .
+仓库自带的 `docker-compose.yml` 关键部分：
+
+```yaml
+image: ghcr.io/roif-x/tune-tree-enhanced:latest
+ports:
+  - "15000:5000"
+environment:
+  - ACCESS_KEY=请改成你的随机密钥
+  - DB_ROOT=/app/db
+volumes:
+  - ./music:/app/music
+  - ./db:/app/db
 ```
 
-访问 <http://localhost:15000>，首次登录使用 compose 里配置的 `ACCESS_KEY`。
+四条容易踩的坑：
 
-> **包默认是私有的**：首次推送后，GHCR 里的 package 默认继承仓库可见性（公开仓库的包通常也是公开的，私有仓库的包为私有）。私有包拉取前需要先 `echo <PAT> | docker login ghcr.io -u 你的用户名 --password-stdin`，PAT 至少要有 `read:packages` 权限。
+- **必须改密钥**。示例值 `tunetree-2026` 是公开的，直接上公网等于没有鉴权。
+- **数据库必须挂载**。`DB_ROOT` 指向的 `/app/db` 不挂出来，重建容器后曲库配置、任务历史、设置全丢。
+- **目录浏览看的是容器内路径**。「库外单文件 → 浏览…」列的是容器文件系统，例如 `/app/music`；想选别的目录，得先在 `volumes` 里挂进去。
+- **私有包要先登录**。GHCR 的包如果是私有的，拉取前需 `docker login ghcr.io`，用带 `read:packages` 的 PAT。
 
-> **必须改密钥**：`ACCESS_KEY` 的示例值 `tunetree-2026` 是公开的，直接部署到公网等于没有鉴权。compose 里已留成待替换的占位值，启动前务必改成随机串。
->
-> **目录浏览跟随容器路径**：Docker 部署下「刷洗 → 库外单文件 → 浏览…」看到的是容器内文件系统，例如 `/app/music`，不是宿主机路径。要让某个目录可选，需要先通过 `volumes` 挂载进容器。
->
-> **数据库必须持久化**：`DB_ROOT` 要指向挂载卷（默认示例为 `/app/db`），否则重建容器后音乐库配置、任务历史与设置全部丢失。
+### 本地运行
 
-## 配置
+```bash
+cd python
+pip install -r requirements.txt
+python app.py
+```
+
+浏览器打开 `http://localhost:5000`。首次启动后到「音乐库」页面添加曲库路径，不需要设置 `MUSIC_ROOT`。
+
+生产环境建议单进程多线程，调度器与任务锁都是进程内的：
+
+```bash
+gunicorn wsgi:application -w 1 --threads 8 -b 0.0.0.0:5000
+```
+
+### 配置
 
 在 `python/config.py` 中修改，或通过环境变量覆盖：
 
-| 变量           | 环境变量         | 默认值                              | 说明         |
-| ------------ | ------------ | -------------------------------- | ---------- |
-| `ACCESS_KEY` | `ACCESS_KEY` | `tunetree-2026`（示例值，部署前必须替换） | 登录密钥 |
-| `SECRET_KEY` | `SECRET_KEY` | 未设置时每次启动随机生成 | Flask 会话密钥，多实例部署需显式指定 |
-| `DB_ROOT`    | `DB_ROOT`    | `instance/`                      | 数据库目录    |
-| `DB_PATH`    | --           | `{DB_ROOT}/library.db`           | 数据库路径    |
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ACCESS_KEY` | `tunetree-2026`（示例值，必须替换） | WebUI 与全部 API 的唯一凭据 |
+| `SECRET_KEY` | 未设置时每次启动随机生成 | Flask 会话密钥，多实例部署需显式指定 |
+| `DB_ROOT` | `instance/` | 数据库目录 |
+| `DB_PATH` | `{DB_ROOT}/library.db` | 数据库路径 |
 
 TTML 逐字歌词为可选功能，未配置时相关按钮不可用，不影响其他功能：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `TTML_API_BASE` | 空（未配置） | lain-ttml-api 地址；容器部署时填宿主 IP 或服务名 |
-| `TTML_API_TOKEN` | 空 | 直接指定 token（服务端开启鉴权时使用） |
-| `TTML_API_USERNAME` / `TTML_API_PASSWORD` | 空 | 不直接给 token 时，按 `sha256(user+pass+base_url)` 现场计算 |
-| `TTML_API_TIMEOUT` | `8` | 搜索 / 健康检查的请求超时（秒） |
-| `TTML_FETCH_TIMEOUT` | `30` | 取词（`/api/lyric/…`）超时（秒）；上游首次下载常需十几秒，太小会 502 |
+| `TTML_API_BASE` | 空 | lain-ttml-api 地址；容器部署填宿主 IP 或服务名 |
+| `TTML_API_TOKEN` | 空 | 服务端开启鉴权时直接指定 token |
+| `TTML_API_USERNAME` / `TTML_API_PASSWORD` | 空 | 不给 token 时按 `sha256(user+pass+base)` 现场计算 |
+| `TTML_API_TIMEOUT` | `8` | 搜索与健康检查超时（秒） |
+| `TTML_FETCH_TIMEOUT` | `30` | 取词超时（秒），太小在慢网络下会 502 |
 
-> 服务地址也可以在「设置 → TTML 歌词服务」里填写，数据库中的值优先于环境变量。
-
-> **安全提醒**：`ACCESS_KEY` 的默认值是公开示例，生产环境必须覆盖；它同时是 WebUI 与全部 API 的唯一凭据，泄露即可浏览并改写曲库文件。
->
-> **音乐目录不在环境变量里**：曲库路径改为在「音乐库」页面按库配置（支持多库），不再读取 `MUSIC_ROOT`。
-
-## 项目结构
-
-```
-tune-tree/
-├── python/                    # 后端主目录
-│   ├── api/                   # API 路由层
-│   │   ├── routes.py          # 旧版 API 端点定义
-│   │   ├── studio_routes.py   # 新版 Studio API（概况/曲库/刮削/刷洗/任务/文件浏览）
-│   │   └── ttml_routes.py     # TTML 逐字歌词接口（搜索/取词/保存/健康检查）
-│   ├── services/              # 业务逻辑层
-│   │   ├── scan_service.py       # 目录扫描服务（多线程并行）
-│   │   ├── format_service.py     # 文件格式化服务
-│   │   ├── metadata_scraper.py   # 元数据刮削服务（多源并行+评分）
-│   │   ├── similarity_service.py # 相似艺术家检测服务（自适应相似度）
-│   │   ├── task_service.py       # 定时任务服务
-│   │   ├── cover_service.py      # 封面拉取、压缩与写库
-│   │   ├── wash_service.py       # 封面刷洗与库外单文件处理
-│   │   ├── watch_service.py      # 目录监视与新文件自动刮削
-│   │   ├── studio_queries.py     # Studio 概况与专辑聚合查询
-│   │   ├── job_service.py        # 后台任务与进度日志
-│   │   ├── ttml_service.py       # TTML 逐字歌词服务客户端（lain-ttml-api）
-│   │   ├── apple_music_api.py    # Apple Music（iTunes）API 客户端
-│   │   ├── netease_api.py        # 网易云音乐 API 客户端
-│   │   ├── kugou_api.py          # 酷狗音乐 API 客户端
-│   │   └── qqmusic_api.py        # QQ音乐 API 客户端
-│   ├── repository/            # 数据访问层
-│   │   ├── artist_repository.py  # 艺术家数据操作
-│   │   ├── album_repository.py   # 专辑数据操作
-│   │   ├── track_repository.py   # 曲目数据操作
-│   │   ├── library_repository.py # 音乐库数据操作
-│   │   ├── settings_repository.py # Studio 设置持久化与迁移
-│   │   └── task_repository.py    # 定时任务数据操作
-│   ├── models/                # 数据模型层
-│   │   └── db.py              # 数据库连接与初始化（WAL 模式）
-│   ├── utils/                 # 工具层
-│   │   ├── metadata.py        # 元数据读写工具（含 Unicode 规范化）
-│   │   ├── formatting.py      # 跨平台文件名安全处理
-│   │   └── qrc_decrypt.py     # QRC 歌词解密工具（3DES + zlib）
-│   ├── static/                # 静态资源
-│   │   ├── css/main.css
-│   │   ├── js/app.js          # 旧版前端入口
-│   │   ├── js/modules/        # 旧版前端模块
-│   │       ├── api.js            # API 请求封装
-│   │       ├── auth.js           # 认证模块
-│   │       ├── artist.js         # 艺术家视图
-│   │       ├── artist-stats.js   # 艺术家统计面板
-│   │       ├── album-stats.js    # 专辑统计面板
-│   │       ├── batch-scrape.js         # 批量刮削
-│   │       ├── detail.js         # 曲目详情
-│   │       ├── files.js          # 目录浏览
-│   │       ├── format.js         # 格式化操作
-│   │       ├── image-viewer.js   # 图片查看器
-│   │       ├── logs.js           # 操作日志
-│   │       ├── lrc-parser.js     # LRC 歌词解析
-│   │       ├── lyrics-editor.js  # 歌词编辑器（含打轴）
-│   │       ├── metadata-edit.js  # 元数据编辑
-│   │       ├── pending.js        # 待定文件
-│   │       ├── settings.js       # 设置页面
-│   │       ├── state.js          # 全局状态管理
-│   │       ├── stats.js          # 统计概览
-│   │       ├── ui.js             # UI 组件
-│   │       └── utils.js          # 工具函数
-│   │   └── studio/            # 新版界面（TuneTree Enhanced）
-│   │       ├── index.html        # 单页入口
-│   │       ├── studio.css        # 新版样式
-│   │       └── js/
-│   │           ├── app.js        # 路由与导航
-│   │           ├── core.js       # 请求封装、认证、通用组件
-│   │           ├── overview.js   # 元数据概况
-│   │           ├── library.js    # 曲库预览
-│   │           ├── libraries.js  # 多音乐库管理
-│   │           ├── scrape.js     # 刮削中心
-│   │           ├── wash.js       # 刷洗元数据（含库外单文件与服务端目录浏览）
-│   │           └── tasks.js      # 任务进度与日志
-│   │   ├── css/ttml.css          # TTML 逐字歌词工作台样式（旧版界面）
-│   │   └── js/modules/ttml-*.js  # TTML 核心/编辑器/搜索/时间轴（旧版界面）
-│   ├── templates/
-│   │   └── index.html         # 旧版单页前端
-│   ├── instance/              # 应用数据（默认 DB_ROOT，已在 .gitignore/.dockerignore 中排除）
-│   │   ├── library.db         # SQLite 数据库
-│   │   └── tunetree.log       # 操作日志（按日轮转，保留30天）
-│   ├── app.py                 # Flask 应用入口
-│   ├── config.py              # 配置文件
-│   ├── requirements.txt
-│   └── wsgi.py                # Gunicorn / Waitress 入口
-├── conf/                      # 配置文件
-│   └── supervisord.conf       # Supervisor 进程管理配置
-├── screenshots/               # 平台预览截图（TTML 工作台等）
-├── Dockerfile                 # Docker 构建文件
-├── docker-compose.yml         # Docker Compose 配置
-└── LICENSE                    # GPLv3
-```
+服务地址也可以填在「设置 → TTML 歌词服务」里，数据库中的值优先于环境变量。
 
 ## API 一览
 
