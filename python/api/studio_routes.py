@@ -441,7 +441,7 @@ def _clean_library_path(raw: str) -> str:
     except OSError as exc:
         raise ValueError(f"路径无法解析：{exc}") from exc
     if not resolved.is_dir():
-        raise ValueError("目录不存在，请填写本机已存在且可读取的音乐目录")
+        raise ValueError("目录不存在或不可读")
     return str(resolved)
 
 

@@ -205,6 +205,15 @@ def bootstrap(app_instance=None):
         # 因此这里复位是安全的，也是让「重启服务即可恢复」生效的关键。
         reset_stale_scan_status()
 
+        # 首次启动（典型场景是 Docker）把 /app/music 直接登记为默认音乐库，
+        # 已有任何音乐库时不做任何改动。
+        try:
+            from repository.library_repository import ensure_default_library
+            if ensure_default_library():
+                logger.info("已自动登记默认音乐库")
+        except Exception:  # noqa: BLE001
+            logger.warning("自动登记默认音乐库失败", exc_info=True)
+
         # WSGI 部署（gunicorn/waitress）下没有 app.py 的 __main__ 分支，
         # 必须在这里按库里已保存的配置启动调度器，否则定时任务永远不跑。
         start_scheduler()

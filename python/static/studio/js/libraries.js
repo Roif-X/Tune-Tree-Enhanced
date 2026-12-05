@@ -6,6 +6,7 @@
   let data = { items: [], current_id: null, current_root: "" };
   let editingId = null;
   let editDraft = { name: "", path: "" };
+  let addPath = "";
 
   function badge(text, tone) {
     return `<span class="tag ${tone || ""}">${esc(text)}</span>`;
@@ -16,8 +17,10 @@
       return `<div class="lib-row is-editing">
         <div class="lib-main">
           <input class="input" id="edit-name" value="${esc(editDraft.name)}" placeholder="音乐库名称">
-          <input class="input wide" id="edit-path" value="${esc(editDraft.path)}" placeholder="例如 D:\\Music">
-          <div class="hint">修改的是索引里的路径记录，不会移动或删除任何文件；换路径后建议重新扫描。</div>
+          <div class="path-pick">
+            <div class="path-value ${editDraft.path ? "" : "is-empty"}" id="edit-path">${esc(editDraft.path || "未选择目录")}</div>
+            <button class="btn sm" data-lib-browse-edit="${lib.id}">${icon("folder")}浏览…</button>
+          </div>
         </div>
         <div class="lib-actions">
           <button class="btn sm primary" data-lib-save="${lib.id}">保存</button>
@@ -43,6 +46,110 @@
         ${lib.is_default || lib.is_current ? "" : `<button class="icon-btn" data-lib-delete="${lib.id}" title="移除">${icon("trash")}</button>`}
       </div>
     </div>`;
+  }
+
+  /* 服务端目录浏览：只展示目录，确认后回填到「添加」或「编辑」的路径框 */
+  let dirPickerEl = null;
+  let dirPickerState = { path: "", parent: null, dirs: [], error: "" };
+  let dirPickerTarget = null;
+
+  function closeDirPicker() {
+    if (dirPickerEl) dirPickerEl.remove();
+    dirPickerEl = null;
+    dirPickerTarget = null;
+  }
+
+  function dirPickerHtml() {
+    const rows = [];
+    if (dirPickerState.error) {
+      rows.push(`<div class="picker-empty">${esc(dirPickerState.error)}</div>`);
+    }
+    if (dirPickerState.parent !== null && dirPickerState.path) {
+      rows.push(`<div class="picker-row is-dir" data-dir-go="${esc(dirPickerState.parent || "")}">
+        <span class="picker-name">.. 上一级</span></div>`);
+    }
+    dirPickerState.dirs.forEach((dir) => {
+      rows.push(`<div class="picker-row is-dir" data-dir-go="${esc(dir.path)}">
+        <span class="picker-name">${esc(dir.name)}</span><span class="muted">目录</span></div>`);
+    });
+    if (!dirPickerState.dirs.length && !dirPickerState.error) {
+      rows.push(`<div class="picker-empty">这个目录下没有子目录</div>`);
+    }
+    return `
+      <div class="picker-head">
+        <strong>选择音乐库目录</strong>
+        <button class="btn sm ghost" data-dir-close>关闭</button>
+      </div>
+      <div class="picker-path" title="${esc(dirPickerState.path || "选择磁盘")}">${esc(dirPickerState.path || "选择磁盘 / 挂载点")}</div>
+      <div class="picker-list">${rows.join("")}</div>
+      <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;padding-top:2px">
+        <button class="btn sm primary" data-dir-choose ${dirPickerState.path ? "" : "disabled"}>选择此目录</button>
+      </div>`;
+  }
+
+  function paintDirPicker() {
+    if (!dirPickerEl) return;
+    dirPickerEl.querySelector(".picker").innerHTML = dirPickerHtml();
+  }
+
+  async function dirPickerGo(path) {
+    dirPickerState.error = "";
+    try {
+      const resp = await api("/api/studio/fs/list", { method: "POST", body: { path } });
+      dirPickerState = {
+        path: resp.path || "",
+        parent: resp.parent,
+        dirs: resp.dirs || [],
+        error: "",
+      };
+    } catch (err) {
+      dirPickerState = { path: "", parent: null, dirs: [], error: err.message };
+    }
+    paintDirPicker();
+  }
+
+  function chooseDir() {
+    const target = dirPickerTarget;
+    const path = dirPickerState.path;
+    if (!path) return;
+    if (target && target.type === "edit") {
+      editDraft.path = path;
+      const el = $("#edit-path");
+      if (el) {
+        el.textContent = path;
+        el.classList.remove("is-empty");
+      }
+    } else {
+      addPath = path;
+      const el = $("#lib-path-chosen");
+      if (el) {
+        el.textContent = path;
+        el.classList.remove("is-empty");
+      }
+    }
+    closeDirPicker();
+  }
+
+  function openDirPicker(target, startPath) {
+    closeDirPicker();
+    dirPickerTarget = target;
+    dirPickerEl = document.createElement("div");
+    dirPickerEl.className = "picker-overlay";
+    dirPickerEl.innerHTML = `<div class="picker">${dirPickerHtml()}</div>`;
+    dirPickerEl.addEventListener("click", (event) => {
+      if (event.target === dirPickerEl || event.target.closest("[data-dir-close]")) {
+        closeDirPicker();
+        return;
+      }
+      const go = event.target.closest("[data-dir-go]");
+      if (go) {
+        dirPickerGo(go.dataset.dirGo || "");
+        return;
+      }
+      if (event.target.closest("[data-dir-choose]")) chooseDir();
+    });
+    document.body.appendChild(dirPickerEl);
+    dirPickerGo((startPath || "").trim());
   }
 
   function body() {
@@ -88,12 +195,15 @@
         </div>
         <div class="panel-body">
           <div class="form-row">
-            <div><div class="label">名称</div><div class="hint">用于区分不同硬盘或不同用途的曲库，留空则使用目录名。</div></div>
+            <div><div class="label">名称</div></div>
             <input class="input" id="lib-name" placeholder="例如 主力曲库 / 移动硬盘">
           </div>
           <div class="form-row">
-            <div><div class="label">目录路径</div><div class="hint">填写本机已存在的音乐目录绝对路径，例如 D:\\Music；不会自动创建目录。</div></div>
-            <input class="input wide" id="lib-path-input" placeholder="例如 D:\\Music 或 E:\\无损音乐">
+            <div><div class="label">目录</div></div>
+            <div class="control path-pick">
+              <div class="path-value ${addPath ? "" : "is-empty"}" id="lib-path-chosen">${esc(addPath || "未选择目录")}</div>
+              <button class="btn sm" id="lib-browse">${icon("folder")}浏览…</button>
+            </div>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
             <label class="checkline" style="margin:0 12px 0 0;padding:0">
@@ -158,7 +268,7 @@
         try {
           await api(`/api/studio/libraries/${id}`, {
             method: "PATCH",
-            body: { name: $("#edit-name").value.trim(), path: $("#edit-path").value.trim() },
+            body: { name: $("#edit-name").value.trim(), path: (editDraft.path || "").trim() },
           });
           editingId = null;
           toast("已保存音乐库设置", "ok");
@@ -191,17 +301,29 @@
         return;
       }
 
+      if (event.target.closest("#lib-browse")) {
+        openDirPicker({ type: "add" }, addPath);
+        return;
+      }
+
+      const browseEdit = event.target.closest("[data-lib-browse-edit]");
+      if (browseEdit) {
+        openDirPicker({ type: "edit" }, editDraft.path);
+        return;
+      }
+
       if (event.target.closest("#lib-add")) {
         const name = ($("#lib-name").value || "").trim();
-        const path = ($("#lib-path-input").value || "").trim();
+        const path = (addPath || "").trim();
         const activate = $("#lib-activate").checked;
-        if (!path) return toast("请填写音乐库目录", "warn");
+        if (!path) return toast("请先选择音乐库目录", "warn");
         try {
           const resp = await api("/api/studio/libraries", {
             method: "POST",
             body: { name, path, activate },
           });
           window.TT.state.overview = null;
+          addPath = "";
           toast(resp.message || "已添加音乐库", "ok");
           await load(false);
           paint();

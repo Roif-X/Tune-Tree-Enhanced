@@ -121,6 +121,13 @@ if __name__ == "__main__":
     
     # 初始化定时任务调度器（需要应用上下文）
     with app.app_context():
+        # 首次启动自动登记默认音乐库（Docker 下即 /app/music）
+        try:
+            from repository.library_repository import ensure_default_library
+            if ensure_default_library():
+                logger.info("已自动登记默认音乐库")
+        except Exception:  # noqa: BLE001
+            logger.warning("自动登记默认音乐库失败", exc_info=True)
         update_scheduler()
     
     # 默认关闭 debug（Werkzeug 调试器允许任意代码执行，切勿在生产开放）

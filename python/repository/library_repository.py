@@ -3,9 +3,14 @@ Music Library 数据访问层
 封装所有与 music_libraries 表相关的 SQL 操作
 """
 
+import os
 import time
 from pathlib import Path
 from models.db import get_db
+
+# 首次启动时自动登记的音乐库目录：Docker 镜像里就是挂载点 /app/music
+DEFAULT_LIBRARY_ENV = "TUNE_TREE_DEFAULT_LIBRARY"
+DEFAULT_LIBRARY_PATH = "/app/music"
 
 
 class LibraryNotConfigured(Exception):
@@ -139,6 +144,23 @@ def delete_library(library_id: int):
     if current_id == library_id:
         db.execute("DELETE FROM scan_meta WHERE key='current_library_id'")
     db.commit()
+
+
+def ensure_default_library(default_path: str | None = None) -> int | None:
+    """首次启动时把默认目录登记为音乐库，返回新库 id；未登记时返回 None。
+
+    只在「数据库里一个音乐库都没有」且「该目录确实存在」时动作：
+    Docker 部署下 compose 已把音乐目录挂到 /app/music，容器起来即可用；
+    本地开发时 /app/music 不存在，什么也不做，仍由用户在界面里添加。
+    """
+    if get_all_libraries():
+        return None
+    raw = (default_path or os.environ.get(DEFAULT_LIBRARY_ENV) or DEFAULT_LIBRARY_PATH).strip()
+    if not raw or not os.path.isdir(raw):
+        return None
+    lib_id = insert_library("音乐库", raw, is_default=1, needs_config=0)
+    set_current_library_id(lib_id)
+    return lib_id
 
 
 def get_scan_meta_value(key: str):

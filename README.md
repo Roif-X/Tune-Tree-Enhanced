@@ -46,7 +46,7 @@ mkdir -p ./music ./db
 docker compose up -d
 ```
 
-访问 `http://localhost:15000`，默认密码 `password`。
+访问 `http://localhost:15000`，默认密码 `password`。首次启动会把容器内 `/app/music`（对应 compose 的 `./music`）自动登记为默认音乐库，无需手动添加。
 
 仓库自带的 `docker-compose.yml` 关键部分：
 
