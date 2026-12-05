@@ -184,8 +184,16 @@ def resolve_scope(scope: dict, library_id: int | None) -> tuple[list, list]:
         from services.studio_queries import list_albums
 
         filter_key = scope.get("filter") or "all"
-        result = list_albums(library_id, filter_key=filter_key, size=100000)
-        ids = [item["id"] for item in result["items"]]
+        # list_albums 的 size 是分页保护（上限 120），直接传 100000 只会拿到
+        # 第一页，导致「700 首缺封面」只算成 104 首。这里按页取全量。
+        ids = []
+        page = 1
+        while True:
+            result = list_albums(library_id, filter_key=filter_key, size=120, page=page)
+            ids.extend(item["id"] for item in result["items"])
+            if page >= result.get("pages", 1):
+                break
+            page += 1
         albums = _albums_by_ids(ids)
         tracks = []
         for album_id in ids:
