@@ -64,7 +64,8 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
-ACCESS_KEY = os.environ.get("ACCESS_KEY", "tunetree-2026")
+# 登录密码：默认 password，可通过环境变量 ACCESS_KEY 覆盖；不强制修改
+ACCESS_KEY = os.environ.get("ACCESS_KEY", "password")
 DB_ROOT = os.environ.get("DB_ROOT", os.path.join(os.path.dirname(__file__), "instance"))
 DB_PATH = os.path.join(DB_ROOT, "library.db")
 # 会话密钥：优先读环境变量，其次生成随机值（生产环境请务必通过 SECRET_KEY 指定）

@@ -11,8 +11,8 @@ services:
 
     environment:
       - TZ=Asia/Shanghai
-      # 登录密钥：示例值公开，部署前必须换成自己的随机串，否则等于没有鉴权
-      - ACCESS_KEY=请改成你的随机密钥
+      # 登录密码：默认 password，可不改；要改就改这一行或 python/config.py 里的 ACCESS_KEY
+      - ACCESS_KEY=password
       # 数据库目录，必须指向下面的挂载卷，否则重建容器后配置全部丢失
       - DB_ROOT=/app/db
       # TTML 逐字歌词服务（可选，未配置时相关功能不可用，不影响其他功能）

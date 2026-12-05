@@ -46,7 +46,7 @@ mkdir -p ./music ./db
 docker compose up -d
 ```
 
-访问 `http://localhost:15000`，用 compose 里配置的 `ACCESS_KEY` 登录。
+访问 `http://localhost:15000`，默认密码 `password`。
 
 仓库自带的 `docker-compose.yml` 关键部分：
 
@@ -84,7 +84,7 @@ gunicorn wsgi:application -w 1 --threads 8 -b 0.0.0.0:5000
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `ACCESS_KEY` | `tunetree-2026`（示例值，必须替换） | WebUI 与全部 API 的唯一凭据 |
+| `ACCESS_KEY` | `password` | 登录密码，改 `python/config.py` 或环境变量 / compose 的 `ACCESS_KEY`，不强制修改 |
 | `SECRET_KEY` | 未设置时每次启动随机生成 | Flask 会话密钥，多实例部署需显式指定 |
 | `DB_ROOT` | `instance/` | 数据库目录 |
 | `DB_PATH` | `{DB_ROOT}/library.db` | 数据库路径 |
