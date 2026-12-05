@@ -225,10 +225,39 @@ def _albums_by_ids(ids: list[int]) -> list:
 # --------------------------------------------------------------------------
 # 封面处理
 # --------------------------------------------------------------------------
+def album_track_dir(album) -> Path | None:
+    """专辑曲目实际所在目录（取第一首还在盘上的歌）。
+
+    未按 {艺术家}/{专辑}/ 整理的库，artist_dir/album_dir 只是标签生成的计划名，
+    磁盘上并不存在；封面要跟着歌走，否则会写进一个新建的空目录里。
+    """
+    try:
+        tracks = get_tracks_by_album_id(album["id"])
+    except Exception:  # noqa: BLE001
+        return None
+    fallback = None
+    for track in tracks:
+        path = track["path"]
+        if not path:
+            continue
+        try:
+            if os.path.isfile(path):
+                return Path(path).parent
+        except (OSError, ValueError):
+            continue
+        if fallback is None:
+            fallback = Path(path).parent
+    return fallback
+
+
 def album_cover_path(album, root: Path | None) -> Path | None:
     cover_path = album["cover_path"] if "cover_path" in album.keys() else None
     if cover_path and os.path.isfile(cover_path):
         return Path(cover_path)
+    track_dir = album_track_dir(album)
+    if track_dir is not None:
+        candidate = track_dir / ALBUM_COVER_FILENAME
+        return candidate
     if root is None or not album["artist_dir"] or not album["dir_name"]:
         return None
     candidate = Path(root) / album["artist_dir"] / album["dir_name"] / ALBUM_COVER_FILENAME
@@ -305,7 +334,13 @@ def _needs_cover_action(album, cover_state: dict, actions: dict,
 def _write_album_cover_file(album, data: bytes, root: Path | None) -> Path | None:
     if root is None:
         return None
-    target_dir = Path(root) / (album["artist_dir"] or "") / (album["dir_name"] or "")
+    # 跟着歌曲走：写到专辑曲目真实所在目录；只有一首歌都定位不到时才退回
+    # 按 artist_dir/album_dir 推断（兼容已整理的库）。
+    target_dir = album_track_dir(album)
+    if target_dir is None:
+        if not album["artist_dir"] or not album["dir_name"]:
+            return None
+        target_dir = Path(root) / album["artist_dir"] / album["dir_name"]
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / ALBUM_COVER_FILENAME
