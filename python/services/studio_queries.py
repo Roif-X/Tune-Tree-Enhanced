@@ -25,13 +25,31 @@ _cache_lock = threading.Lock()
 
 
 def _album_cover_path(row, root: Path | None) -> Path | None:
-    """定位专辑封面文件；优先数据库记录，其次按目录约定推断。"""
+    """定位专辑封面文件。
+
+    依次尝试：数据库记录的 cover_path → 曲目实际所在目录 → 按目录约定推断。
+    曲目实际目录是未整理（没有按 {艺术家}/{专辑} 落盘）的库唯一可靠的依据：
+    以前只按 artist_dir/album_dir 拼路径，一旦这两个字段和磁盘不一致
+    （例如多艺术家目录名超长、或库是原样平铺的），封面就永远找不到，
+    拼出来的超长路径还会让 is_file() 抛 OSError 把整个接口打成 500。
+    """
     cover_path = row["cover_path"] if "cover_path" in row.keys() else None
     if cover_path and os.path.isfile(cover_path):
         return Path(cover_path)
+
+    keys = row.keys()
+    sample = row["sample_track_path"] if "sample_track_path" in keys else None
+    if sample:
+        try:
+            candidate = Path(sample).parent / ALBUM_COVER_FILENAME
+            if candidate.is_file():
+                return candidate
+        except (OSError, ValueError):
+            pass
+
     if root is None:
         return None
-    artist_dir = row["artist_dir"] if "artist_dir" in row.keys() else None
+    artist_dir = row["artist_dir"] if "artist_dir" in keys else None
     album_dir = row["dir_name"]
     if not artist_dir or not album_dir:
         return None
@@ -95,7 +113,9 @@ def _album_rows(library_id: int | None) -> list:
                COALESCE(AVG(NULLIF(t.bitrate, 0)), 0) AS avg_bitrate,
                COALESCE(SUM(CASE WHEN t.title IS NULL OR TRIM(t.title)=''
                                    OR t.artist IS NULL OR TRIM(t.artist)='' THEN 1 ELSE 0 END), 0)
-                   AS broken_count
+                   AS broken_count,
+               (SELECT t2.path FROM tracks t2 WHERE t2.album_id = al.id
+                 ORDER BY t2.id LIMIT 1) AS sample_track_path
         FROM albums al
         LEFT JOIN artists ar ON ar.id = al.artist_id
         LEFT JOIN tracks t ON t.album_id = al.id

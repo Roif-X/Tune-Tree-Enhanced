@@ -11,12 +11,12 @@ import sqlite3
 from services.studio_queries import _album_cover_path
 
 
-def _album_row(artist_dir: str, dir_name: str, cover_path=None):
+def _album_row(artist_dir: str, dir_name: str, cover_path=None, sample_track_path=None):
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     return db.execute(
-        "SELECT ? AS cover_path, ? AS artist_dir, ? AS dir_name",
-        (cover_path, artist_dir, dir_name),
+        "SELECT ? AS cover_path, ? AS artist_dir, ? AS dir_name, ? AS sample_track_path",
+        (cover_path, artist_dir, dir_name, sample_track_path),
     ).fetchone()
 
 
@@ -46,3 +46,25 @@ def test_existing_cover_found(tmp_path):
     cover.write_bytes(b"\xff\xd8\xff" + b"\x00" * 32)
     row = _album_row("artist", "album")
     assert _album_cover_path(row, tmp_path) == cover
+
+
+def test_cover_next_to_actual_track_wins(tmp_path):
+    """库未按 {艺术家}/{专辑} 整理时，以曲目真实目录为准。"""
+    album_dir = tmp_path / "各种艺人合辑" / "We Are The World"
+    album_dir.mkdir(parents=True)
+    cover = album_dir / "cover.jpg"
+    cover.write_bytes(b"\xff\xd8\xff" + b"\x00" * 32)
+    track = album_dir / "01. We Are The World.mp3"
+    track.write_bytes(b"")
+    # artist_dir 是一串超长名字，磁盘上并不存在
+    row = _album_row("超长艺术家目录" * 40, "We Are The World", None, str(track))
+    assert _album_cover_path(row, tmp_path) == cover
+
+
+def test_track_dir_without_cover_falls_back_to_none(tmp_path):
+    album_dir = tmp_path / "x"
+    album_dir.mkdir()
+    track = album_dir / "a.mp3"
+    track.write_bytes(b"")
+    row = _album_row("artist", "album", None, str(track))
+    assert _album_cover_path(row, tmp_path) is None
