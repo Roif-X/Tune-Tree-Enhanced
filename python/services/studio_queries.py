@@ -35,8 +35,13 @@ def _album_cover_path(row, root: Path | None) -> Path | None:
     album_dir = row["dir_name"]
     if not artist_dir or not album_dir:
         return None
-    candidate = Path(root) / artist_dir / album_dir / ALBUM_COVER_FILENAME
-    return candidate if candidate.is_file() else None
+    try:
+        candidate = Path(root) / artist_dir / album_dir / ALBUM_COVER_FILENAME
+        return candidate if candidate.is_file() else None
+    except (OSError, ValueError):
+        # 目录名超长（ENAMETOOLONG）等文件系统错误：当作没有封面，
+        # 不能因为一个坏路径让整个概况/曲库预览 500。
+        return None
 
 
 def cover_info(path: Path | None) -> dict:

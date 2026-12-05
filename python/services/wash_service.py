@@ -238,14 +238,19 @@ def album_cover_path(album, root: Path | None) -> Path | None:
 def current_album_cover(album, root: Path | None) -> dict:
     """读取专辑当前封面（优先目录 cover.jpg，其次内嵌封面）。"""
     path = album_cover_path(album, root)
-    if path is not None and path.is_file():
+    if path is not None:
         try:
-            data = path.read_bytes()
-            info = inspect_image(data)
-            if info.get("width"):
-                return {"data": data, "info": info, "path": path, "from": "file"}
-        except OSError:
-            pass
+            is_file = path.is_file()
+        except (OSError, ValueError):
+            is_file = False
+        if is_file:
+            try:
+                data = path.read_bytes()
+                info = inspect_image(data)
+                if info.get("width"):
+                    return {"data": data, "info": info, "path": path, "from": "file"}
+            except OSError:
+                pass
 
     tracks = get_tracks_by_album_id(album["id"])
     for track in tracks:
