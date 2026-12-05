@@ -1,19 +1,15 @@
 services:
-  tune-tree:
-    # 镜像来自 GitHub Actions 构建并推送到 GHCR，名称必须全小写
+  tune-tree-enhanced:
     image: ghcr.io/roif-x/tune-tree-enhanced:latest
-    # 本地构建时自动使用当前目录；只用现成镜像可删掉这一行
-    build: .
-    container_name: tune-tree
+    container_name: tune-tree-enhanced
     restart: unless-stopped
     ports:
       - "15000:5000"
 
     environment:
       - TZ=Asia/Shanghai
-      # 登录密码：默认 password，可不改；要改就改这一行或 python/config.py 里的 ACCESS_KEY
+      # 登录密码：默认 password, 在此处自定义。
       - ACCESS_KEY=password
-      # 数据库目录，必须指向下面的挂载卷，否则重建容器后配置全部丢失
       - DB_ROOT=/app/db
       # TTML 逐字歌词服务（可选，未配置时相关功能不可用，不影响其他功能）
       # 容器内访问宿主机服务用 host.docker.internal；同一 compose 网络则填服务名
@@ -22,9 +18,6 @@ services:
 
     volumes:
       # 宿主机音乐目录:容器内路径，可多写几条挂载不同曲库
-      # Windows 示例：- D:/Music:/app/music
       - ./music:/app/music
       # 数据库持久化目录
       - ./db:/app/db
-    # 「刷洗 → 库外单文件 → 浏览…」看到的是容器内路径，
-    # 想让它能选到其他目录，需要在这里额外挂载，例如 - D:/Temp:/media/temp
