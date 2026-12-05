@@ -663,24 +663,20 @@ def _ensure_covers(music_root: str, library_id: int | None = None):
     if not albums:
         return
 
-    artist_cache: dict[int, str | None] = {}
     extracted = 0
 
     for album in albums:
         album_id = album["id"]
-        artist_id = album["artist_id"]
-        album_dir_name = album["dir_name"]
-
-        if artist_id not in artist_cache:
-            row = db.execute(
-                "SELECT dir_name FROM artists WHERE id=?", (artist_id,)
-            ).fetchone()
-            artist_cache[artist_id] = row["dir_name"] if row else None
-        artist_dir_name = artist_cache[artist_id]
-        if not artist_dir_name:
+        # 封面按曲目真实目录落盘：artist_dir/album_dir 只是按标签生成的计划名，
+        # 库里未必按该结构整理，照它拼路径会凭空建出空目录。
+        first_path = db.execute(
+            "SELECT path FROM tracks WHERE album_id=? AND path IS NOT NULL "
+            "ORDER BY disc_num, track_num LIMIT 1",
+            (album_id,),
+        ).fetchone()
+        if not first_path or not first_path["path"]:
             continue
-
-        album_dir = os.path.join(music_root, artist_dir_name, album_dir_name)
+        album_dir = os.path.dirname(first_path["path"])
         cover_path = os.path.join(album_dir, ALBUM_COVER_FILENAME)
 
         if os.path.exists(cover_path):

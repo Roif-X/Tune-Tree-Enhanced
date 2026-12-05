@@ -1254,6 +1254,8 @@ def api_album_cover_get(album_id: int):
     cover_path = album_dir / ALBUM_COVER_FILENAME
 
     if not cover_path.exists():
+        # 计划的 artist_dir/album_dir 可能只是标签生成的、磁盘上并不存在；
+        # 这时从曲目真实目录取封面，绝不为了放封面去新建目录。
         first_track = (
             get_db()
             .execute(
@@ -1262,14 +1264,15 @@ def api_album_cover_get(album_id: int):
             )
             .fetchone()
         )
-        if first_track:
+        if first_track and first_track["path"]:
+            album_dir = Path(first_track["path"]).parent
+            cover_path = album_dir / ALBUM_COVER_FILENAME
+        if not cover_path.exists() and first_track and first_track["path"]:
             from utils.metadata import extract_cover_to_file
 
             if extract_cover_to_file(first_track["path"], str(cover_path)):
                 update_album_repo(album_id, cover_path=str(cover_path))
-            else:
-                abort(404)
-        else:
+        if not cover_path.exists():
             abort(404)
 
     file_mtime = int(cover_path.stat().st_mtime)

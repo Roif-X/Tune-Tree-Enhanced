@@ -245,7 +245,12 @@ def extract_cover_to_file(track_path: str, output_path: str) -> bool:
         img = Image.open(io.BytesIO(cover_data))
         if img.format != "JPEG":
             img = img.convert("RGB")
-        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        # 不创建目录：输出目录必须已存在，否则会为了放一张封面凭空建出
+        # 一串按标签拼出来的空目录（库里并未按该结构整理的情况）。
+        parent = Path(output_path).parent
+        if not parent.is_dir():
+            logger.warning("封面输出目录不存在，跳过写盘：%s", parent)
+            return False
         img.save(output_path, "JPEG", quality=90)
         return True
     except Exception as exc:
