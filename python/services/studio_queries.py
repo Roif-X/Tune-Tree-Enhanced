@@ -136,7 +136,11 @@ def _decorate_albums(rows, root: Path | None) -> list[dict]:
     items = []
     for row, path, info in zip(rows, paths, infos):
         track_count = row["track_count"] or 0
-        has_cover = bool(info.get("exists"))
+        # 「已有封面」以标签内嵌封面为准：目录里放着一张 cover.jpg，
+        # 但标签里没有，仍算缺失——否则刷洗会把它当成已有封面直接跳过。
+        embedded_count = row["track_cover_count"] or 0
+        has_cover = track_count > 0 and embedded_count >= track_count
+        folder_cover = bool(info.get("exists"))
         formats = {
             "flac": row["flac_count"] or 0,
             "mp3": row["mp3_count"] or 0,
@@ -147,9 +151,9 @@ def _decorate_albums(rows, root: Path | None) -> list[dict]:
         flags = []
         if track_count and not has_cover:
             flags.append("missing_cover")
-        if has_cover and 0 < info.get("side", 0) < 600:
+        if folder_cover and 0 < info.get("side", 0) < 600:
             flags.append("low_res")
-        if has_cover and info.get("kb", 0) > 2048:
+        if folder_cover and info.get("kb", 0) > 2048:
             flags.append("oversize")
         if track_count and (row["lyrics_count"] or 0) < track_count:
             flags.append("missing_lyrics")
@@ -175,12 +179,14 @@ def _decorate_albums(rows, root: Path | None) -> list[dict]:
                 "broken_count": row["broken_count"] or 0,
                 "cover": {
                     "exists": has_cover,
+                    "folder": folder_cover,
+                    "embedded": embedded_count,
                     "side": info.get("side", 0),
                     "kb": info.get("kb", 0),
                     "square": info.get("square", False),
                     "url": (
                         f"/api/albums/{row['id']}/cover?v={info.get('mtime', 0)}"
-                        if has_cover
+                        if (has_cover or folder_cover)
                         else ""
                     ),
                 },

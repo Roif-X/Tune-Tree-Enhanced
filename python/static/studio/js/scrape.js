@@ -208,6 +208,11 @@
             </div>
           </section>
 
+          <section class="panel" id="scrape-progress-panel" hidden>
+            <div class="panel-head"><div class="panel-title">${icon("tasks")}刮削进度</div></div>
+            <div class="panel-body"><div id="scrape-progress-body"></div></div>
+          </section>
+
           <section class="panel">
             <div class="panel-head"><div class="panel-title">${icon("folder")}监视状态</div></div>
             <div class="panel-body">
@@ -449,10 +454,59 @@
     try {
       const resp = await api("/api/studio/scrape/run", { method: "POST", body: { scope } });
       toast("刮削任务已启动", "ok");
-      if (resp.job) window.App.watchJob(resp.job.id);
+      if (resp.job) {
+        paintJob(resp.job);
+        watchScrapeJob(resp.job.id);
+      }
     } catch (err) {
       toast(err.message, "error");
     }
+  }
+
+  let jobTimer = null;
+
+  function paintJob(job) {
+    const panel = $("#scrape-progress-panel");
+    const box = $("#scrape-progress-body");
+    if (!panel || !box) return;
+    panel.hidden = false;
+    window.TT.paintJobPanel(box, job, {
+      onCancel: async (j) => {
+        try {
+          await api(`/api/studio/jobs/${j.id}/cancel`, { method: "POST" });
+          toast("已请求停止任务", "warn");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      },
+      onTasks: () => window.App.go("tasks"),
+    });
+  }
+
+  function watchScrapeJob(jobId) {
+    if (jobTimer) clearInterval(jobTimer);
+    const tick = async () => {
+      if (!$("#scrape-progress-body")) {
+        clearInterval(jobTimer);
+        jobTimer = null;
+        return;
+      }
+      try {
+        const job = await api(`/api/studio/jobs/${jobId}`);
+        paintJob(job);
+        if (job.status !== "running") {
+          clearInterval(jobTimer);
+          jobTimer = null;
+          toast(job.message || "刮削任务结束", job.status === "success" ? "ok" : "warn");
+          window.App.refreshStatus();
+        }
+      } catch (err) {
+        clearInterval(jobTimer);
+        jobTimer = null;
+      }
+    };
+    tick();
+    jobTimer = setInterval(tick, 1200);
   }
 
   async function render(root) {
@@ -462,6 +516,18 @@
       draft = JSON.parse(JSON.stringify(resp.settings));
       dirty = false;
       paint();
+      // 回到页面时接上正在运行（或刚结束）的刮削任务，状态与刷洗页一致
+      try {
+        const jobs = await api("/api/studio/jobs?limit=5");
+        const job = (jobs.running || []).find((j) => j.type === "wash")
+          || (jobs.history || []).find((j) => j.type === "wash");
+        if (job) {
+          paintJob(job);
+          if (job.status === "running") watchScrapeJob(job.id);
+        }
+      } catch (err) {
+        /* 忽略 */
+      }
     } catch (err) {
       root.innerHTML = `<div class="empty">${icon("alert")}<div>${esc(err.message)}</div></div>`;
     }

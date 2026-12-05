@@ -79,7 +79,7 @@
 
   function card(item) {
     const selected = lib().selection.has(item.id);
-    const url = item.cover.exists ? coverUrl(item) : "";
+    const url = item.cover.exists || item.cover.folder ? coverUrl(item) : "";
     return `
       <article class="album-card" data-id="${item.id}">
         <div class="album-cover">

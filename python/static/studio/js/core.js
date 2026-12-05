@@ -143,6 +143,114 @@
     return `${url}${sep}token=${encodeURIComponent(state.token)}`;
   }
 
+  // ---------------- 数字动效 ----------------
+  // 数量变化时做一次短促的跳动 + 数字滚动，用于任务状态、统计卡等
+  function animateNumber(node, to) {
+    if (!node) return;
+    const target = Number(to) || 0;
+    const from = Number(node.dataset.value ?? node.textContent.replace(/[^\d.-]/g, "")) || 0;
+    if (from === target) return;
+    node.dataset.value = String(target);
+    node.classList.remove("num-pop");
+    void node.offsetWidth;
+    node.classList.add("num-pop");
+    const start = performance.now();
+    const duration = 520;
+    const step = (now) => {
+      const p = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      node.textContent = fmtNum(Math.round(from + (target - from) * eased));
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  // ---------------- 统一任务状态 ----------------
+  function jobStatsHtml(job) {
+    const j = job || {};
+    const cells = [
+      ["succeeded", "成功", "ok"],
+      ["skipped", "跳过", ""],
+      ["failed", "异常", "bad"],
+    ];
+    return `<div class="job-stats">${cells
+      .map(
+        ([key, label, tone]) => `<div class="job-stat ${tone}">
+          <b data-job-num="${key}">${fmtNum(j[key] || 0)}</b><span>${label}</span>
+        </div>`
+      )
+      .join("")}</div>`;
+  }
+
+  function updateJobStats(root, job) {
+    if (!root || !job) return;
+    ["succeeded", "skipped", "failed"].forEach((key) => {
+      const node = root.querySelector(`[data-job-num="${key}"]`);
+      if (node) animateNumber(node, job[key] || 0);
+    });
+  }
+
+  // 刮削中心与刷洗元数据共用的任务面板：
+  // 结构只建一次，之后只更新文本/宽度，数字变化时才有跳动动画且不闪烁。
+  function paintJobPanel(box, job, opts) {
+    if (!box || !job) return;
+    const options = opts || {};
+    if (!box.dataset.built) {
+      box.innerHTML = `
+        <div class="progress-head">
+          <span class="job-title"><span data-jp="title"></span> <span class="tag" data-jp="tag"></span></span>
+          <span class="muted" data-jp="count"></span>
+        </div>
+        <div class="progress"><i data-jp="bar" style="width:0%"></i></div>
+        ${jobStatsHtml(job)}
+        <div class="job-meta"><span data-jp="elapsed"></span><span data-jp="bytes"></span></div>
+        <div class="log-stream" data-jp="log"></div>
+        <div class="job-actions" data-jp="actions" style="display:flex;gap:8px;margin-top:12px"></div>`;
+      box.dataset.built = "1";
+    }
+    const q = (key) => box.querySelector(`[data-jp="${key}"]`);
+    const statusText =
+      job.status === "running" ? "执行中"
+        : job.status === "success" ? "已完成"
+        : job.status === "cancelled" ? "已取消" : "失败";
+    q("title").textContent = job.title || "任务";
+    const tag = q("tag");
+    tag.textContent = statusText;
+    tag.className = `tag ${job.status === "success" ? "ok" : job.status === "failed" ? "bad" : "warn"}`;
+    q("count").textContent = `${job.processed || 0} / ${job.total || "?"}`;
+    q("bar").style.width = `${Math.max(0, Math.min(100, job.percent || 0))}%`;
+    q("elapsed").textContent = fmtDuration(job.elapsed_seconds || 0);
+    q("bytes").textContent = job.bytes_saved ? `已节省 ${fmtBytes(job.bytes_saved)}` : "";
+    updateJobStats(box, job);
+
+    const logHtml = (job.logs || [])
+      .slice(-40)
+      .map(
+        (log) =>
+          `<div class="${log.level === "error" ? "error" : log.level === "warn" ? "warn" : ""}"><span class="t">${log.ts}</span>${esc(log.text)}</div>`
+      )
+      .join("");
+    const logBox = q("log");
+    if (logBox && logBox.dataset.len !== String((job.logs || []).length)) {
+      logBox.dataset.len = String((job.logs || []).length);
+      logBox.innerHTML = logHtml;
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    const actions = q("actions");
+    if (actions && actions.dataset.status !== job.status) {
+      actions.dataset.status = job.status;
+      actions.innerHTML =
+        job.status === "running"
+          ? `<button class="btn sm danger" data-jp-cancel>停止任务</button>`
+          : `<button class="btn sm ghost" data-jp-goto>查看任务记录</button>`;
+      const cancelBtn = actions.querySelector("[data-jp-cancel]");
+      if (cancelBtn && options.onCancel) cancelBtn.addEventListener("click", () => options.onCancel(job));
+      const gotoBtn = actions.querySelector("[data-jp-goto]");
+      if (gotoBtn) gotoBtn.addEventListener("click", () => (options.onTasks || (() => {}))());
+    }
+  }
+
   // ---------------- 提示 ----------------
   function toast(message, type) {
     const box = $("#toasts");
@@ -259,6 +367,10 @@
     fmtTime,
     api,
     coverUrl,
+    animateNumber,
+    jobStatsHtml,
+    updateJobStats,
+    paintJobPanel,
     toast,
     confirm: confirmBox,
     openDrawer,

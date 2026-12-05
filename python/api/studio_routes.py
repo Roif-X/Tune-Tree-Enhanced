@@ -400,11 +400,14 @@ def api_status():
     elapsed = 0
     if scan.get("scanning") and scan.get("start_time"):
         elapsed = int(time.time() - scan["start_time"])
+    from services.scan_service import get_scan_progress
+
     settings = get_studio_settings()
     return jsonify(
         {
             "scanning": bool(scan.get("scanning")),
             "scan_elapsed_seconds": elapsed,
+            "scan_progress": get_scan_progress(),
             "last_scan": get_scan_meta("last_scan") or "",
             "auto_watch": {
                 "enabled": bool(settings["auto"].get("enabled")),

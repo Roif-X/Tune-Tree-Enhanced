@@ -115,7 +115,9 @@
                 { label: "92", value: 92 }, { label: "95", value: 95 },
               ]))}
           </div>
-          ${wrow("同步生成专辑目录封面", "在专辑目录写入 cover.jpg，便于其他播放器识别。",
+          ${wrow("只接受接近正方形的封面", "宽高比在 0.9～1.1 之间才写入，避免拉伸或留白。",
+            wswitch("cover.require_square", wc.require_square))}
+          ${wrow("同步生成专辑目录封面", "在专辑目录写入 cover.jpg，便于其他播放器识别。内嵌标签始终优先。",
             wswitch("cover.sync_folder_cover", wc.sync_folder_cover))}
           ${wrow("补齐缺失的内嵌封面", "为没有内嵌封面的曲目写入同一张专辑封面。",
             wswitch("cover.embed_missing", wc.embed_missing))}
@@ -341,26 +343,50 @@
     const box = $("#preview-box");
     if (!box) return;
     if (!preview) {
-      box.innerHTML = `<div class="muted" style="font-size:12px">点击「生成预览」查看将处理多少条目、预计节省多少空间。</div>`;
+      box.innerHTML = `<div class="muted" style="font-size:12px">点击「生成预览」查看将处理多少条目。</div>`;
       $("#wash-run").disabled = true;
       return;
     }
+    const total = Number(preview.albums || 0);
     const samples = (preview.cover_samples || [])
       .map(
-        (s) => `<div class="row"><span class="tag ${s.action === "compress" ? "warn" : "blue"}">${s.action === "compress" ? "压缩" : s.action === "upgrade" ? "升级" : "补全"}</span>
+        (s) => `<div class="row"><span class="tag ${s.action === "compress" ? "warn" : "blue"}">${ACTION_LABEL[s.action] || s.action}</span>
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.artist)} · ${esc(s.title)}</span>
           <span class="muted">${s.cover_side ? s.cover_side + "px" : "无封面"}</span></div>`
       )
       .join("");
     box.innerHTML = `
       <div class="preview-stats">
-        <div class="preview-stat"><b>${fmtNum(preview.albums)}</b><span>张专辑</span></div>
-        <div class="preview-stat"><b>${fmtNum(preview.tracks)}</b><span>首曲目</span></div>
-        <div class="preview-stat"><b>${preview.saved_bytes_estimate ? fmtBytes(preview.saved_bytes_estimate) : "—"}</b><span>预计可释放</span></div>
+        <div class="preview-stat"><b data-preview-num="albums">${fmtNum(preview.albums)}</b><span>张专辑</span></div>
+        <div class="preview-stat"><b data-preview-num="tracks">${fmtNum(preview.tracks)}</b><span>首曲目</span></div>
       </div>
       <div class="muted" style="font-size:11.5px;margin-top:8px">扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目</div>
-      ${samples ? `<div class="sample-list">${samples}</div>` : ""}`;
+      ${samples ? `<div class="sample-list">${samples}</div>` : ""}
+      ${total > samples.length ? `<button class="btn sm ghost" id="preview-all" style="margin-top:10px;width:100%">查看全部 ${fmtNum(total)} 项</button>` : ""}`;
+    const allBtn = $("#preview-all");
+    if (allBtn) allBtn.addEventListener("click", () => openPlanList(preview));
     $("#wash-run").disabled = preview.total_steps === 0;
+  }
+
+  const ACTION_LABEL = { missing: "补全", upgrade: "升级", compress: "压缩", force: "强刷" };
+
+  function openPlanList(preview) {
+    const items = preview.cover_all || preview.cover_samples || [];
+    const rows = items
+      .map(
+        (s, index) => `<div class="row"><span class="muted" style="width:44px">${index + 1}</span>
+          <span class="tag ${s.action === "compress" ? "warn" : "blue"}">${ACTION_LABEL[s.action] || s.action}</span>
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.artist)} · ${esc(s.title)}</span>
+          <span class="muted">${s.cover_side ? s.cover_side + "px" : "无封面"}</span></div>`
+      )
+      .join("");
+    window.TT.openDrawer(
+      "完整处理清单",
+      `${fmtNum(preview.albums)} 张专辑 · ${fmtNum(preview.tracks)} 首曲目${
+        preview.cover_all_truncated ? "（列表已截断，仅显示前 3000 项）" : ""
+      }`,
+      `<div class="sample-list" style="margin-top:0">${rows || `<div class="muted">没有可展示的条目</div>`}</div>`
+    );
   }
 
   function renderProgress(job) {
@@ -370,44 +396,17 @@
     const bodyNode = $("#progress-body");
     if (!panel || !bodyNode) return;
     panel.hidden = false;
-
-    const statusText = job.status === "running" ? "执行中" : job.status === "success" ? "已完成" : job.status === "cancelled" ? "已取消" : "失败";
-    bodyNode.innerHTML = `
-      <div class="progress-head">
-        <span class="job-title">${esc(job.title)} <span class="tag ${job.status === "success" ? "ok" : job.status === "failed" ? "bad" : "warn"}">${statusText}</span></span>
-        <span class="muted">${job.processed} / ${job.total || "?"}</span>
-      </div>
-      <div class="progress"><i style="width:${job.percent}%"></i></div>
-      <div class="job-meta">
-        <span>成功 ${job.succeeded}</span><span>跳过 ${job.skipped}</span><span>失败 ${job.failed}</span>
-        <span>${fmtDuration(job.elapsed_seconds)}</span>
-        ${job.bytes_saved ? `<span>已节省 ${fmtBytes(job.bytes_saved)}</span>` : ""}
-      </div>
-      <div class="log-stream" id="wash-log">${(job.logs || [])
-        .slice(-40)
-        .map((log) => `<div class="${log.level === "error" ? "error" : log.level === "warn" ? "warn" : ""}"><span class="t">${log.ts}</span>${esc(log.text)}</div>`)
-        .join("")}</div>
-      <div style="display:flex;gap:8px;margin-top:12px">
-        ${job.status === "running"
-          ? `<button class="btn sm danger" id="cancel-job">停止任务</button>`
-          : `<button class="btn sm ghost" id="goto-tasks">查看任务记录</button>`}
-      </div>`;
-    const logBox = $("#wash-log");
-    if (logBox) logBox.scrollTop = logBox.scrollHeight;
-
-    const cancelBtn = $("#cancel-job");
-    if (cancelBtn) {
-      cancelBtn.addEventListener("click", async () => {
+    window.TT.paintJobPanel(bodyNode, job, {
+      onCancel: async (j) => {
         try {
-          await api(`/api/studio/jobs/${job.id}/cancel`, { method: "POST" });
+          await api(`/api/studio/jobs/${j.id}/cancel`, { method: "POST" });
           toast("已请求停止任务", "warn");
         } catch (err) {
           toast(err.message, "error");
         }
-      });
-    }
-    const gotoBtn = $("#goto-tasks");
-    if (gotoBtn) gotoBtn.addEventListener("click", () => window.App.go("tasks"));
+      },
+      onTasks: () => window.App.go("tasks"),
+    });
   }
 
   function watchJob(jobId) {
@@ -450,7 +449,7 @@
     if (!preview) return;
     const ok = await window.TT.confirm(
       "确认开始刷洗",
-      `范围：${scopeLabel()}\n将处理 ${preview.albums} 张专辑、${preview.tracks} 首曲目${preview.saved_bytes_estimate ? "，预计可释放 " + fmtBytes(preview.saved_bytes_estimate) : ""}。\n刷洗会直接改写音频文件，请确认已了解影响。`,
+      `范围：${scopeLabel()}\n将处理 ${preview.albums} 张专辑、${preview.tracks} 首曲目。\n刷洗会直接改写音频文件，请确认已了解影响。`,
       "开始刷洗"
     );
     if (!ok) return;

@@ -48,6 +48,8 @@ from utils.metadata import (
 logger = logging.getLogger("tunetree")
 
 ALBUM_COVER_FILENAME = "cover.jpg"
+# 预览完整清单的上限：避免超大库一次把几万条塞进响应
+MAX_PLAN_ITEMS = 3000
 scraper = MetadataScraper()
 
 # 日志/提示里展示的音源名称
@@ -275,22 +277,11 @@ def album_cover_path(album, root: Path | None) -> Path | None:
 
 
 def current_album_cover(album, root: Path | None) -> dict:
-    """读取专辑当前封面（优先目录 cover.jpg，其次内嵌封面）。"""
-    path = album_cover_path(album, root)
-    if path is not None:
-        try:
-            is_file = path.is_file()
-        except (OSError, ValueError):
-            is_file = False
-        if is_file:
-            try:
-                data = path.read_bytes()
-                info = inspect_image(data)
-                if info.get("width"):
-                    return {"data": data, "info": info, "path": path, "from": "file"}
-            except OSError:
-                pass
+    """读取专辑当前封面：内嵌标签优先，目录 cover.jpg 作为可选补充。
 
+    内嵌封面跟着文件走，是「这首歌到底有没有封面」的唯一可靠依据；
+    目录里的 cover.jpg 可能只是外部放的图片，标签里并没有，不能算作已有封面。
+    """
     tracks = get_tracks_by_album_id(album["id"])
     for track in tracks:
         if not track["has_cover"]:
@@ -306,7 +297,22 @@ def current_album_cover(album, root: Path | None) -> dict:
             continue
         info = inspect_image(data)
         if info.get("width"):
-            return {"data": data, "info": info, "path": path, "from": "embedded"}
+            return {"data": data, "info": info, "path": None, "from": "embedded"}
+
+    path = album_cover_path(album, root)
+    if path is not None:
+        try:
+            is_file = path.is_file()
+        except (OSError, ValueError):
+            is_file = False
+        if is_file:
+            try:
+                data = path.read_bytes()
+                info = inspect_image(data)
+                if info.get("width"):
+                    return {"data": data, "info": info, "path": path, "from": "file"}
+            except OSError:
+                pass
 
     return {"data": None, "info": {}, "path": path, "from": "none"}
 
@@ -735,6 +741,9 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         "total_steps": len(cover_targets) + len(track_targets),
         "saved_bytes_estimate": saved_estimate,
         "cover_samples": cover_targets[:8],
+        # 完整清单供「查看全部」使用；只在超出上限时截断并告知
+        "cover_all": cover_targets[:MAX_PLAN_ITEMS],
+        "cover_all_truncated": len(cover_targets) > MAX_PLAN_ITEMS,
         "scope": {
             "albums": len(albums),
             "tracks": len(tracks),

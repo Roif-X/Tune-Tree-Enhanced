@@ -12,6 +12,20 @@ import concurrent.futures
 from datetime import datetime
 from pathlib import Path
 
+# 扫描实时进度（进程内即可，前端轮询 /api/studio/status 读取）。
+# phase: walk（遍历目录）→ metadata（逐个解析文件）→ idle
+_SCAN_PROGRESS = {"running": False, "phase": "idle", "processed": 0, "total": 0}
+
+
+def get_scan_progress() -> dict:
+    """当前扫描进度快照；未在扫描时 running=False。"""
+    snap = dict(_SCAN_PROGRESS)
+    total = snap.get("total") or 0
+    snap["percent"] = (
+        round(min(100.0, snap["processed"] * 100.0 / total), 1) if total else 0
+    )
+    return snap
+
 
 def _normalize_path(path: str) -> str:
     """对路径进行Unicode正规化，处理日语假名等字符的不同表示形式"""
@@ -277,6 +291,9 @@ def scan_library(
         }
 
     root_path = Path(root)
+    _SCAN_PROGRESS.update(
+        {"running": True, "phase": "walk", "processed": 0, "total": 0}
+    )
     found_paths: set[str] = set()
     existing_tracks = _load_existing_tracks(library_id)
     existing_paths = set(existing_tracks.keys())
@@ -338,6 +355,9 @@ def scan_library(
                     audio_files.append(Path(dirpath) / filename)
 
     logger.info(f"开始扫描：共发现 {len(audio_files)} 个音频文件")
+    _SCAN_PROGRESS.update(
+        {"phase": "metadata", "processed": 0, "total": len(audio_files)}
+    )
 
     # 手动管理执行器：取消时可用 cancel_futures 尽快丢弃尚未运行的子任务
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
@@ -376,6 +396,7 @@ def scan_library(
                 cancelled = True
                 break
             processed += 1
+            _SCAN_PROGRESS["processed"] = processed
             # 逐文件心跳（与遍历阶段共用节流计时器），让 /api/scan/status 能判活
             _maybe_heartbeat()
             try:
@@ -450,6 +471,7 @@ def scan_library(
     finally:
         # 取消时尽快丢弃尚未启动的子任务，不等待它们
         executor.shutdown(wait=False, cancel_futures=True)
+        _SCAN_PROGRESS.update({"running": False, "phase": "idle"})
         # 注意：executor 线程若仍在解析大文件，会在进程结束前自然退出，
         # 这里选择 wait=False 以便取消请求能尽快返回。
 
@@ -612,6 +634,14 @@ ARTIST_COVER_FILENAME = "cover.jpg"
 
 
 def _ensure_covers(music_root: str, library_id: int | None = None):
+    # 目录 cover.jpg 是可选产物：用户在刮削中心关掉后，扫描不应再生成
+    try:
+        from repository.settings_repository import get_studio_settings
+
+        if not get_studio_settings()["cover"].get("sync_folder_cover", True):
+            return
+    except Exception:  # noqa: BLE001
+        pass
     db = get_db()
 
     if library_id is not None:

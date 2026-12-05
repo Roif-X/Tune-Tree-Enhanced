@@ -10,10 +10,24 @@
           <span class="kpi-label">${esc(opts.label)}</span>
           <span class="kpi-icon">${icon(opts.icon)}</span>
         </div>
-        <div class="kpi-value">${opts.value}${opts.unit ? `<small>${esc(opts.unit)}</small>` : ""}</div>
+        <div class="kpi-value" ${opts.kpi ? `data-kpi="${opts.kpi}"` : ""}>${opts.value}${opts.unit ? `<small>${esc(opts.unit)}</small>` : ""}</div>
         <div class="kpi-meta">${opts.meta || ""}</div>
         ${opts.meter != null ? `<div class="meter ${opts.meterClass || ""}"><i style="width:${Math.min(100, opts.meter)}%"></i></div>` : ""}
       </div>`;
+  }
+
+  // 数字变化时给 KPI 打一次跳动标记，配合 studio.css 的 num-pop
+  let lastKpis = {};
+  function pulseKpis(root) {
+    root.querySelectorAll("[data-kpi]").forEach((node) => {
+      const key = node.dataset.kpi;
+      if (lastKpis[key] !== undefined && lastKpis[key] !== node.textContent) {
+        node.classList.remove("num-pop");
+        void node.offsetWidth;
+        node.classList.add("num-pop");
+      }
+      lastKpis[key] = node.textContent;
+    });
   }
 
   async function render(root) {
@@ -66,11 +80,17 @@
       )
       .join("");
 
+    const firstRun = tracks.total === 0;
     root.innerHTML = `
+      ${firstRun ? `<div class="hint-box warn" id="first-run-box" style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:14px">
+        <div><b>曲库还是空的</b><div class="muted" style="font-size:12px;margin-top:4px">先在「音乐库」确认目录，然后扫描一次入库；扫描过程中这里会实时更新条目。</div></div>
+        <button class="btn sm primary" id="first-scan">${icon("scan")}立即扫描</button>
+      </div>` : ""}
       <div class="kpis">
         ${kpiCard({
           label: "歌曲总量",
           icon: "disc",
+          kpi: "tracks",
           value: fmtNum(tracks.total),
           unit: "首",
           meta: `<span class="tag">${fmtNum(albums.total)} 张专辑</span><span class="tag">${fmtNum(artists.total)} 位艺术家</span>`,
@@ -78,6 +98,7 @@
         ${kpiCard({
           label: "封面覆盖",
           icon: "image",
+          kpi: "cover",
           value: fmtPercent(tracks.cover, tracks.total),
           unit: `${fmtNum(tracks.cover)} 首`,
           meta: `<span class="muted">专辑封面 ${fmtNum(albums.with_cover)} / ${fmtNum(albums.total)} 张</span>`,
@@ -86,6 +107,7 @@
         ${kpiCard({
           label: "歌词覆盖",
           icon: "lyrics",
+          kpi: "lyrics",
           value: fmtPercent(tracks.lyrics, tracks.total),
           unit: `${fmtNum(tracks.lyrics)} 首`,
           meta: `<span class="muted">未写入歌词 ${fmtNum(Math.max(0, tracks.total - tracks.lyrics))} 首</span>`,
@@ -95,6 +117,7 @@
         ${kpiCard({
           label: "无法识别的异常歌曲",
           icon: "warn",
+          kpi: "abnormal",
           value: fmtNum(tracks.abnormal),
           unit: "首",
           tone: tracks.abnormal > 0 ? "bad" : "",
@@ -161,6 +184,9 @@
     $("#goto-tasks").addEventListener("click", () => window.App.go("tasks"));
     $("#quick-scrape").addEventListener("click", () => window.App.go("scrape"));
     $("#quick-wash").addEventListener("click", () => window.App.go("wash"));
+    const firstScan = $("#first-scan");
+    if (firstScan) firstScan.addEventListener("click", () => window.App.startScan());
+    pulseKpis(root);
   }
 
   async function openAbnormalDrawer() {

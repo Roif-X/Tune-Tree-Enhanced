@@ -794,6 +794,25 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .sample-list { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-2); }
 .sample-list .row { display: flex; gap: 8px; align-items: center; }
 
+/* 数字跳动：数量变化时短促放大 + 高亮，不改变布局 */
+.num-pop { animation: numPop 0.42s cubic-bezier(0.22, 1.2, 0.36, 1); }
+@keyframes numPop {
+  0% { transform: translateY(0) scale(1); color: inherit; }
+  35% { transform: translateY(-3px) scale(1.14); color: var(--accent); text-shadow: 0 0 12px rgba(90, 200, 250, 0.35); }
+  100% { transform: translateY(0) scale(1); color: inherit; }
+}
+
+/* 统一任务状态：成功 / 跳过 / 异常 */
+.job-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
+.job-stat {
+  border-radius: 10px; padding: 8px 10px; background: var(--bg-soft);
+  border: 1px solid var(--border-soft); text-align: center;
+}
+.job-stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
+.job-stat span { font-size: 11px; color: var(--text-3); }
+.job-stat.ok b { color: var(--ok); }
+.job-stat.bad b { color: var(--bad); }
+
 .progress-panel { margin-top: 14px; }
 .progress-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; font-size: 12.5px; }
 .progress { height: 8px; border-radius: 99px; background: var(--panel-3); overflow: hidden; }

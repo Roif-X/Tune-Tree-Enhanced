@@ -69,7 +69,12 @@
     if (!badge) return;
     badge.hidden = !status.scanning;
     if (status.scanning) {
-      $("#scan-badge-text").textContent = `扫描中 ${status.scan_elapsed_seconds || 0}s`;
+      const p = status.scan_progress || {};
+      const secs = status.scan_elapsed_seconds || 0;
+      $("#scan-badge-text").textContent =
+        p.phase === "walk" || !p.total
+          ? `扫描中 · 遍历目录 ${secs}s`
+          : `扫描中 ${p.percent || 0}%（${fmtNum(p.processed || 0)}/${fmtNum(p.total)}）`;
     }
   }
 
@@ -208,6 +213,7 @@
   window.App = {
     go,
     refreshStatus,
+    startScan,
     watchJob(jobId) {
       toast("任务在后台运行，进度可在「任务与日志」查看", "ok");
       if (current === "tasks" && window.Views.tasks) window.Views.tasks.reload();
