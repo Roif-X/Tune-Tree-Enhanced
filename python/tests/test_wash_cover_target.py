@@ -31,9 +31,15 @@ def test_album_track_dir_prefers_existing_file(tmp_path, monkeypatch):
 
 
 def test_album_track_dir_falls_back_to_parent(tmp_path, monkeypatch):
-    missing = tmp_path / "旧目录" / "01.mp3"
-    monkeypatch.setattr(ws, "get_tracks_by_album_id", lambda _id: [{"path": str(missing)}])
-    assert ws.album_track_dir(_album()) == missing.parent
+    old_dir = tmp_path / "旧目录"
+    old_dir.mkdir()
+    monkeypatch.setattr(ws, "get_tracks_by_album_id", lambda _id: [{"path": str(old_dir / "01.mp3")}])
+    assert ws.album_track_dir(_album()) == old_dir
+
+
+def test_album_track_dir_none_when_nothing_on_disk(tmp_path, monkeypatch):
+    monkeypatch.setattr(ws, "get_tracks_by_album_id", lambda _id: [{"path": str(tmp_path / "没了" / "01.mp3")}])
+    assert ws.album_track_dir(_album()) is None
 
 
 def test_write_cover_next_to_track(tmp_path, monkeypatch):
@@ -52,13 +58,17 @@ def test_write_cover_next_to_track(tmp_path, monkeypatch):
     assert fake.calls and "UPDATE albums SET cover_path" in fake.calls[0][0]
 
 
-def test_write_cover_falls_back_to_planned_dir(tmp_path, monkeypatch):
+def test_write_cover_never_creates_planned_dir(tmp_path, monkeypatch):
+    """曲目全不在盘上时跳过落盘，不能按 artist_dir/album_dir 凭空建目录。"""
     monkeypatch.setattr(ws, "get_tracks_by_album_id", lambda _id: [])
-    monkeypatch.setattr(ws, "get_db", lambda: _FakeDB())
+    fake = _FakeDB()
+    monkeypatch.setattr(ws, "get_db", lambda: fake)
 
     target = ws._write_album_cover_file(_album(), b"\xff\xd8\xff", tmp_path)
 
-    assert target == tmp_path / "长目录" / "专辑" / "cover.jpg"
+    assert target is None
+    assert not (tmp_path / "长目录").exists()
+    assert not fake.calls
 
 
 def test_read_cover_prefers_track_dir(tmp_path, monkeypatch):

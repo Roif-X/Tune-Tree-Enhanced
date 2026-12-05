@@ -229,7 +229,8 @@ def album_track_dir(album) -> Path | None:
     """专辑曲目实际所在目录（取第一首还在盘上的歌）。
 
     未按 {艺术家}/{专辑}/ 整理的库，artist_dir/album_dir 只是标签生成的计划名，
-    磁盘上并不存在；封面要跟着歌走，否则会写进一个新建的空目录里。
+    磁盘上并不存在；封面要跟着歌走。所有曲目都已不在盘上时返回 None，
+    绝不把不存在的计划目录当成落盘位置——否则会凭空建出空目录。
     """
     try:
         tracks = get_tracks_by_album_id(album["id"])
@@ -243,10 +244,11 @@ def album_track_dir(album) -> Path | None:
         try:
             if os.path.isfile(path):
                 return Path(path).parent
+            parent = Path(path).parent
+            if fallback is None and os.path.isdir(parent):
+                fallback = parent
         except (OSError, ValueError):
             continue
-        if fallback is None:
-            fallback = Path(path).parent
     return fallback
 
 
@@ -334,15 +336,17 @@ def _needs_cover_action(album, cover_state: dict, actions: dict,
 def _write_album_cover_file(album, data: bytes, root: Path | None) -> Path | None:
     if root is None:
         return None
-    # 跟着歌曲走：写到专辑曲目真实所在目录；只有一首歌都定位不到时才退回
-    # 按 artist_dir/album_dir 推断（兼容已整理的库）。
+    # 跟着歌曲走：只写到专辑曲目真实所在的、已存在的目录。
+    # 定位不到就跳过，绝不按 artist_dir/album_dir 新建目录——那会在音乐库里
+    # 凭空多出一串空目录，只为了放一张 cover.jpg。
     target_dir = album_track_dir(album)
     if target_dir is None:
-        if not album["artist_dir"] or not album["dir_name"]:
-            return None
-        target_dir = Path(root) / album["artist_dir"] / album["dir_name"]
+        logger.warning("找不到专辑「%s」曲目所在目录，跳过封面落盘", album["title"])
+        return None
     try:
-        target_dir.mkdir(parents=True, exist_ok=True)
+        if not target_dir.is_dir():
+            logger.warning("专辑目录不存在，跳过封面落盘：%s", target_dir)
+            return None
         target = target_dir / ALBUM_COVER_FILENAME
         target.write_bytes(data)
         get_db().execute(
