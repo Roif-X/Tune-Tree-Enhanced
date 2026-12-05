@@ -89,7 +89,6 @@
     if (!draft) return "";
     const wc = draft.cover;
     const wt = draft.tags;
-    const noCompress = Number(wc.min_side) === 0;
     return `
       <section class="panel">
         <div class="panel-head">
@@ -103,7 +102,7 @@
               { label: "1000", value: 1000 }, { label: "1200", value: 1200 },
               { label: "1500", value: 1500 }, { label: "最高", value: 0, noSuffix: true },
             ], "px"))}
-          <div id="wash-compress-rows" ${noCompress ? "hidden" : ""}>
+          <div id="wash-compress-rows">
             ${wrow("封面体积上限", "超过上限的封面会被判定为「超大」并重编码；选「不限制」则只按目标分辨率压缩。",
               wseg("cover.max_kb", wc.max_kb, [
                 { label: "512K", value: 512 }, { label: "1M", value: 1024 },
@@ -115,9 +114,6 @@
                 { label: "85", value: 85 }, { label: "90", value: 90 },
                 { label: "92", value: 92 }, { label: "95", value: 95 },
               ]))}
-          </div>
-          <div class="hint-box" style="margin:0 0 12px" ${noCompress ? "" : "hidden"}>
-            选「最高」时不压缩：按音源可拉取的原图画质保存，体积上限与 JPEG 质量不再生效。
           </div>
           ${wrow("同步生成专辑目录封面", "在专辑目录写入 cover.jpg，便于其他播放器识别。",
             wswitch("cover.sync_folder_cover", wc.sync_folder_cover))}
@@ -604,6 +600,34 @@
     root.innerHTML = body();
     paintPreview();
     renderNorm();
+    syncWashCoverInterlock();
+  }
+
+  function syncWashSeg(field, value) {
+    document.querySelectorAll(`[data-wfield="${field}"]`).forEach((btn) => {
+      const active = Number(btn.dataset.value) === Number(value);
+      btn.classList.toggle("is-active", active);
+      btn.classList.toggle("accent", active);
+    });
+  }
+
+  function setWashSegDisabled(field, disabled) {
+    document.querySelectorAll(`[data-wfield="${field}"]`).forEach((btn) => {
+      btn.disabled = disabled;
+      btn.style.opacity = disabled ? "0.5" : "";
+    });
+  }
+
+  function syncWashCoverInterlock() {
+    // 「最高」= 不压缩：体积上限锁定「不限制」，JPEG 质量一并置灰，但都保持可见
+    if (!draft) return;
+    const noCompress = Number(draft.cover.min_side) === 0;
+    if (noCompress && Number(draft.cover.max_kb) !== 0) {
+      draft.cover.max_kb = 0;
+      syncWashSeg("cover.max_kb", 0);
+    }
+    setWashSegDisabled("cover.max_kb", noCompress);
+    setWashSegDisabled("cover.jpeg_quality", noCompress);
   }
 
   async function render(root, params) {

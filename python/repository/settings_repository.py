@@ -132,6 +132,9 @@ def _sanitize_settings(raw: dict) -> dict:
     # 压缩统一跟随「封面首选边长」：不再单独设压缩档，避免与首选边长重复
     cover["compress_max_side"] = cover["min_side"]
     cover["compress_oversize"] = cover["min_side"] > 0
+    # 「最高」即不压缩：体积上限不再单独设限，统一按「不限制」落库
+    if cover["min_side"] <= 0:
+        cover["max_kb"] = 0
     cover["jpeg_quality"] = _clamp_int(cover.get("jpeg_quality"), 60, 100, 92)
     cover.pop("replace_when_better", None)
     for flag in (
@@ -178,6 +181,8 @@ def _sanitize_settings(raw: dict) -> dict:
     wash_cover["max_kb"] = _clamp_int(wash_cover.get("max_kb"), 0, 20480, 2048)
     wash_cover["compress_max_side"] = wash_cover["min_side"]
     wash_cover["compress_oversize"] = wash_cover["min_side"] > 0
+    if wash_cover["min_side"] <= 0:
+        wash_cover["max_kb"] = 0
     wash_cover["jpeg_quality"] = _clamp_int(wash_cover.get("jpeg_quality"), 60, 100, 92)
     for flag in (
         "require_square",

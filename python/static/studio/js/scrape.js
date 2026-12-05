@@ -67,11 +67,8 @@
                   { label: "1500", value: 1500 },
                   { label: "最高", value: 0, noSuffix: true },
                 ], "px"))}
-              <div id="no-compress-note" class="hint-box" style="margin:0 0 12px" ${Number(cover.min_side) === 0 ? "" : "hidden"}>
-                选「最高」时不压缩：按音源可拉取的原图画质保存，体积上限与 JPEG 质量不再生效。
-              </div>
-              <div id="compress-rows" ${Number(cover.min_side) === 0 ? "hidden" : ""}>
-                ${row("封面体积上限", "写入前统一压缩到所选分辨率；压缩后仍超过该体积时继续重编码，选「不限制」则只按分辨率压缩。",
+              <div id="compress-rows">
+                ${row("封面体积上限", "压缩后仍超过该体积时继续重编码，选「不限制」则只按分辨率压缩。",
                   seg("cover.max_kb", cover.max_kb, [
                     { label: "512K", value: 512 }, { label: "1M", value: 1024 },
                     { label: "2M", value: 2048 }, { label: "4M", value: 4096 },
@@ -234,25 +231,31 @@
     return path.split(".").reduce((acc, key) => (acc == null ? acc : acc[key]), obj);
   }
 
-  function syncMaxKbButtons() {
-    // 压缩统一跟随「封面首选边长」，选「最高」时不压缩，体积上限不生效
-    const noCompress = Number(draft.cover.min_side) === 0;
-    document.querySelectorAll('[data-field="cover.max_kb"]').forEach((btn) => {
-      const active = Number(btn.dataset.value) === Number(draft.cover.max_kb);
+  function syncSeg(field, value) {
+    document.querySelectorAll(`[data-field="${field}"]`).forEach((btn) => {
+      const active = Number(btn.dataset.value) === Number(value);
       btn.classList.toggle("is-active", active);
       btn.classList.toggle("accent", active);
-      btn.disabled = noCompress;
-      btn.style.opacity = noCompress && !active ? "0.45" : "";
     });
   }
 
-  function syncCompressNote() {
+  function setSegDisabled(field, disabled) {
+    document.querySelectorAll(`[data-field="${field}"]`).forEach((btn) => {
+      btn.disabled = disabled;
+      btn.style.opacity = disabled ? "0.5" : "";
+    });
+  }
+
+  function syncCoverInterlock() {
+    // 「最高」= 不压缩：体积上限锁定为「不限制」，JPEG 质量一并不生效。
+    // 两者都保持可见，只是置灰，避免选项突然消失。
     const noCompress = Number(draft.cover.min_side) === 0;
-    const note = $("#no-compress-note");
-    const rows = $("#compress-rows");
-    if (note) note.hidden = !noCompress;
-    if (rows) rows.hidden = noCompress;
-    syncMaxKbButtons();
+    if (noCompress && Number(draft.cover.max_kb) !== 0) {
+      draft.cover.max_kb = 0;
+      syncSeg("cover.max_kb", 0);
+    }
+    setSegDisabled("cover.max_kb", noCompress);
+    setSegDisabled("cover.jpeg_quality", noCompress);
   }
 
   function syncSummary() {
@@ -269,7 +272,8 @@
     set("sum-auto", draft.auto.enabled ? "已开启" : "未开启");
     set("sum-dirs", `${draft.auto.watch_dirs.length} 个`);
     set("sum-interval", `${draft.auto.interval_minutes} 分钟`);
-    syncCompressNote();
+    syncCoverInterlock();
+    set("sum-max-kb", Number(draft.cover.max_kb) === 0 ? "不限制" : fmtBytes(draft.cover.max_kb * 1024));
   }
 
   function renderWatchDirs() {
@@ -309,7 +313,7 @@
     const root = $("#view");
     root.innerHTML = body();
     bind(root);
-    syncCompressNote();
+    syncCoverInterlock();
   }
 
   function bind(root) {
