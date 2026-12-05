@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TuneTree Enhanced · 音乐库元数据管理</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/studio/studio.css?v=21">
+</head>
+
+<body>
+  <!-- 图标库 -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="icon-sprite">
+    <symbol id="i-overview" viewBox="0 0 24 24"><path d="M4 13h6V4H4v9Zm0 7h6v-5H4v5Zm10 0h6v-9h-6v9Zm0-16v5h6V4h-6Z"/></symbol>
+    <symbol id="i-library" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 15.5a6.5 6.5 0 1 1 0-13 6.5 6.5 0 0 1 0 13Zm0-9.5a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z"/></symbol>
+    <symbol id="i-scrape" viewBox="0 0 24 24"><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1m0-14.2-2.1 2.1m-10 10-2.1 2.1"/><circle cx="12" cy="12" r="3.4"/></symbol>
+    <symbol id="i-wash" viewBox="0 0 24 24"><path d="M5 20h14M7 4h10l1 8a6 6 0 0 1-12 0l1-8Zm3 8h4"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="15" r="3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 2.8 20h18.4L12 4Zm0 5v6m0 3v.5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></symbol>
+    <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.2"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/><circle cx="9" cy="9" r="1.4"/></symbol>
+    <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M5 5h14M5 9.5h10M5 14h14M5 18.5h7"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 7.5v5.5m0 3v.4"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M4 12h16"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2m-8 0 1 13h8l1-13"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 4v14m0 0 5-5m-5 5-5-5"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 14 6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 10 6 6 6-6"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10.5 13.5a4 4 0 0 1 0-5.6l2-2a4 4 0 0 1 5.6 5.6l-1 1M13.5 10.5a4 4 0 0 1 0 5.6l-2 2a4 4 0 0 1-5.6-5.6l1-1"/></symbol>
+  </svg>
+
+  <!-- 登录 -->
+  <div class="login" id="login">
+    <div class="login-card">
+      <div class="brand-mark">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <path d="M20 4c2.6 6.4 8 8.4 8 15a8 8 0 0 1-16 0c0-3.2 1.6-5.2 3.4-7.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M20 18v16M20 26c3 0 5-1.6 6-4M20 30c-3 0-5-1.6-6-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <h1>TuneTree Enhanced<span>工作台</span></h1>
+      <p class="login-sub">音乐库元数据整理 · 封面刮削 · 批量刷洗</p>
+      <label class="field">
+        <span>访问密钥</span>
+        <input type="password" id="login-key" placeholder="请输入访问密钥" autocomplete="current-password">
+      </label>
+      <button class="btn primary block" id="login-btn">进入工作台</button>
+      <div class="login-error" id="login-error"></div>
+    </div>
+  </div>
+
+  <!-- 主界面 -->
+  <div class="app" id="app" hidden>
+    <aside class="rail">
+      <div class="rail-brand">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <path d="M20 4c2.6 6.4 8 8.4 8 15a8 8 0 0 1-16 0c0-3.2 1.6-5.2 3.4-7.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M20 18v16M20 26c3 0 5-1.6 6-4M20 30c-3 0-5-1.6-6-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <div>
+          <strong>TuneTree Enhanced</strong>
+          <span>音乐库元数据管理</span>
+        </div>
+      </div>
+
+      <nav class="rail-nav" id="rail-nav">
+        <button class="rail-item is-active" data-page="overview">
+          <svg class="ico"><use href="#i-overview"/></svg>
+          <span>元数据概况</span>
+        </button>
+        <button class="rail-item" data-page="library">
+          <svg class="ico"><use href="#i-library"/></svg>
+          <span>曲库预览</span>
+          <em class="rail-count" id="rail-album-count"></em>
+        </button>
+        <button class="rail-item" data-page="libraries">
+          <svg class="ico"><use href="#i-folder"/></svg>
+          <span>音乐库</span>
+        </button>
+        <button class="rail-item" data-page="scrape">
+          <svg class="ico"><use href="#i-scrape"/></svg>
+          <span>刮削中心</span>
+        </button>
+        <button class="rail-item" data-page="wash">
+          <svg class="ico"><use href="#i-wash"/></svg>
+          <span>刷洗元数据</span>
+        </button>
+        <button class="rail-item" data-page="tasks">
+          <svg class="ico"><use href="#i-tasks"/></svg>
+          <span>任务与日志</span>
+          <em class="rail-dot" id="rail-job-dot" hidden></em>
+        </button>
+      </nav>
+
+      <div class="rail-foot">
+        <div class="rail-lib">
+          <span class="rail-lib-label">当前音乐库</span>
+          <strong id="rail-lib-path">—</strong>
+        </div>
+        <div class="rail-auto" id="rail-auto">
+          <span class="status-dot"></span>
+          <span id="rail-auto-text">自动监视未开启</span>
+        </div>
+        <div class="rail-links">
+          <a href="/classic" title="旧版界面保留艺术家视图与目录浏览">旧版界面</a>
+          <button class="link-btn" id="theme-btn" title="切换主题">浅色</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h2 id="page-title">元数据概况</h2>
+          <p id="page-sub">正在读取曲库…</p>
+        </div>
+        <div class="topbar-actions">
+          <div class="scan-badge" id="scan-badge" hidden>
+            <span class="spinner"></span><span id="scan-badge-text">扫描中</span>
+          </div>
+          <button class="btn ghost" id="scan-btn">
+            <svg class="ico"><use href="#i-scan"/></svg>扫描曲库
+          </button>
+          <button class="icon-btn" id="refresh-btn" title="刷新当前页">
+            <svg class="ico"><use href="#i-refresh"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="view" id="view"></div>
+    </main>
+  </div>
+
+  <!-- 通用抽屉 -->
+  <div class="drawer-mask" id="drawer-mask" hidden></div>
+  <aside class="drawer" id="drawer" hidden>
+    <header class="drawer-head">
+      <div>
+        <h3 id="drawer-title">详情</h3>
+        <p id="drawer-sub"></p>
+      </div>
+      <button class="icon-btn" id="drawer-close"><svg class="ico"><use href="#i-close"/></svg></button>
+    </header>
+  <div class="drawer-body" id="drawer-body"></div>
+    <footer class="drawer-foot" id="drawer-foot"></footer>
+  </aside>
+
+  <div class="toasts" id="toasts"></div>
+  <div class="confirm-mask" id="confirm-mask" hidden>
+    <div class="confirm-card">
+      <h3 id="confirm-title">确认操作</h3>
+      <p id="confirm-text"></p>
+      <div class="confirm-actions">
+        <button class="btn ghost" id="confirm-cancel">取消</button>
+        <button class="btn primary" id="confirm-ok">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/studio/js/core.js?v=21"></script>
+  <script src="/static/studio/js/overview.js?v=21"></script>
+  <script src="/static/studio/js/library.js?v=21"></script>
+  <script src="/static/studio/js/libraries.js?v=21"></script>
+  <script src="/static/studio/js/scrape.js?v=21"></script>
+  <script src="/static/studio/js/wash.js?v=21"></script>
+  <script src="/static/studio/js/tasks.js?v=21"></script>
+  <script src="/static/studio/js/app.js?v=21"></script>
+</body>
+
+</html>
+
+
+
+

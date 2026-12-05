@@ -209,6 +209,21 @@ def bootstrap(app_instance=None):
         # 必须在这里按库里已保存的配置启动调度器，否则定时任务永远不跑。
         start_scheduler()
 
+        # 上次进程残留的后台任务记录标记为中断
+        try:
+            from services.job_service import mark_stale_jobs
+            mark_stale_jobs()
+        except Exception:  # noqa: BLE001
+            logger.warning("清理残留任务记录失败", exc_info=True)
+
+        # 自动监视（刮削中心的「监视目录」）：多 worker 下只让调度进程启动
+        if not _is_scheduler_disabled():
+            try:
+                from services.watch_service import start_watcher
+                start_watcher(instance)
+            except Exception:  # noqa: BLE001
+                logger.warning("自动监视服务启动失败", exc_info=True)
+
     return instance
 
 

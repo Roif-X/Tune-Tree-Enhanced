@@ -1,0 +1,791 @@
+"""
+刷洗元数据服务
+
+「刷洗」= 在不改变音频本体的前提下，重写封面、标签与歌词：
+1. 封面：按规范重新抓取更高分辨率封面、压缩超大封面、补齐缺失封面；
+2. 标签：清理空白/全角字符、去除音质广告后缀、补齐缺失字段、规范音轨号；
+3. 歌词：补全缺失歌词（可选覆盖）。
+
+任务通过 services.job_service 在后台线程执行，前端轮询进度；
+所有写操作都尽量「能少写就少写」——值为空或未变化时不触碰文件，
+避免无意义地刷新 mtime 导致下次扫描全量更新。
+"""
+
+import logging
+import os
+import re
+import unicodedata
+from pathlib import Path
+
+from models.db import get_db
+from repository.album_repository import ensure_album
+from repository.artist_repository import ensure_artist
+from repository.library_repository import get_current_library_id, get_library_root
+from repository.track_repository import (
+    add_op_log,
+    commit,
+    get_tracks_by_album_id,
+    get_tracks_by_ids,
+    recalc_pending,
+    update_track_metadata,
+)
+from services.cover_service import (
+    fetch_high_res_cover,
+    inspect_image,
+    is_square,
+    optimize_cover,
+)
+from services.metadata_scraper import MetadataScraper
+from utils.metadata import (
+    get_cover_b64,
+    normalize_str,
+    read_metadata,
+    write_cover,
+    write_lyrics,
+    write_metadata,
+)
+
+logger = logging.getLogger("tunetree")
+
+ALBUM_COVER_FILENAME = "cover.jpg"
+scraper = MetadataScraper()
+
+# 日志/提示里展示的音源名称
+SOURCE_NAMES = {
+    "apple": "Apple Music",
+    "qq": "QQ音乐",
+    "cloud": "网易云音乐",
+    "kugou": "酷狗音乐",
+}
+
+# 音质/来源类广告后缀：只清理「明显与曲名无关」的标记，避免误伤版本信息
+JUNK_SUFFIX_PATTERNS = [
+    r"[\(\[【]\s*(?:hi[\s-]?res|hires|320\s*k(?:bps)?|128\s*k(?:bps)?|flac|ape|wav|dsd|无损|高音质|高清|试听版?|官方版?|铃声版?)\s*[\)\]】]",
+    r"\s*[-_]\s*(?:copy|副本)\s*$",
+]
+_LEADING_TRACK_RE = re.compile(r"^\s*0*(\d{1,3})\s*[.\-、_]\s*")
+
+
+# --------------------------------------------------------------------------
+# 文本规范化
+# --------------------------------------------------------------------------
+def clean_text(value) -> str:
+    if value is None:
+        return ""
+    text = unicodedata.normalize("NFKC", str(value))
+    text = "".join(ch for ch in text if ord(ch) >= 32)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def clean_title(value: str, track_num=None, settings: dict | None = None) -> str:
+    settings = settings or {}
+    if settings.get("normalize_whitespace", True):
+        text = clean_text(value)
+    else:
+        # 未开启空白/全角规范化时保留原文，只做去广告后缀
+        text = str(value or "").strip()
+    if not text:
+        return text
+    if settings.get("strip_junk_suffix", True):
+        for pattern in JUNK_SUFFIX_PATTERNS:
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE).strip()
+        match = _LEADING_TRACK_RE.match(text)
+        if match:
+            number = int(match.group(1))
+            # 只有与音轨号一致（或音轨号缺失）时才去掉前缀，避免误删 "1973" 这类歌名
+            if track_num in (None, "", number) or number == int(track_num or 0):
+                stripped = text[match.end():].strip()
+                if stripped:
+                    text = stripped
+    return text
+
+
+def clean_artist(value: str, separator: str = "、", normalize: bool = True) -> str:
+    text = clean_text(value) if normalize else str(value or "").strip()
+    if not text:
+        return text
+    # 分号几乎不会出现在艺人名里，统一替换为设置的连接符
+    text = re.sub(r"\s*[;；]\s*", separator, text)
+    text = re.sub(r"[、]{2,}", "、", text)
+    return text.strip(" 、,，/&")
+
+
+def clean_album(value: str) -> str:
+    return clean_text(value)
+
+
+def normalize_year(value) -> str:
+    text = clean_text(value)
+    match = re.search(r"(19|20)\d{2}", text)
+    return match.group(0) if match else text
+
+
+# --------------------------------------------------------------------------
+# 范围解析
+# --------------------------------------------------------------------------
+def _library_id_or_current(library_id):
+    return library_id if library_id is not None else get_current_library_id()
+
+
+def _album_rows(library_id: int | None) -> list:
+    sql = (
+        "SELECT al.id, al.title, al.cover_path, al.dir_name, al.year,"
+        " ar.id AS artist_id, ar.name AS artist_name, ar.dir_name AS artist_dir,"
+        " COUNT(t.id) AS track_count,"
+        " COALESCE(SUM(CASE WHEN t.has_cover=1 THEN 1 ELSE 0 END),0) AS track_cover_count"
+        " FROM albums al"
+        " LEFT JOIN artists ar ON ar.id=al.artist_id"
+        " LEFT JOIN tracks t ON t.album_id=al.id"
+    )
+    params = []
+    if library_id is not None:
+        sql += " WHERE al.library_id=?"
+        params.append(library_id)
+    sql += " GROUP BY al.id"
+    return get_db().execute(sql, params).fetchall()
+
+
+def _track_rows(library_id: int | None) -> list:
+    sql = (
+        "SELECT id, path, filename, ext, title, artist, album, album_artist, year,"
+        " track_num, has_cover, has_lyrics, album_id, artist_id, scrape_failed, pending"
+        " FROM tracks"
+    )
+    params = []
+    if library_id is not None:
+        sql += " WHERE library_id=?"
+        params.append(library_id)
+    return get_db().execute(sql, params).fetchall()
+
+
+def resolve_scope(scope: dict, library_id: int | None) -> tuple[list, list]:
+    """把前端选择的范围解析为 (专辑行列表, 曲目行列表)。"""
+    scope = scope or {}
+    mode = scope.get("mode") or "all"
+    library_id = _library_id_or_current(library_id)
+
+    if mode == "tracks":
+        ids = [int(i) for i in scope.get("track_ids") or []]
+        tracks = get_tracks_by_ids(ids, library_id=library_id) if ids else []
+        album_ids = sorted({t["album_id"] for t in tracks if t["album_id"]})
+        albums = _albums_by_ids(album_ids)
+        return albums, list(tracks)
+
+    if mode == "albums":
+        ids = [int(i) for i in scope.get("album_ids") or []]
+        albums = _albums_by_ids(ids)
+        tracks = []
+        for album_id in ids:
+            tracks.extend(get_tracks_by_album_id(album_id))
+        return albums, tracks
+
+    if mode == "filter":
+        from services.studio_queries import list_albums
+
+        filter_key = scope.get("filter") or "all"
+        result = list_albums(library_id, filter_key=filter_key, size=100000)
+        ids = [item["id"] for item in result["items"]]
+        albums = _albums_by_ids(ids)
+        tracks = []
+        for album_id in ids:
+            tracks.extend(get_tracks_by_album_id(album_id))
+        return albums, tracks
+
+    if mode == "abnormal":
+        from services.studio_queries import list_abnormal_tracks
+
+        result = list_abnormal_tracks(library_id, limit=100000, check_files=False)
+        ids = [item["id"] for item in result["items"]]
+        tracks = get_tracks_by_ids(ids, library_id=library_id) if ids else []
+        album_ids = sorted({t["album_id"] for t in tracks if t["album_id"]})
+        return _albums_by_ids(album_ids), list(tracks)
+
+    # all
+    return _album_rows(library_id), _track_rows(library_id)
+
+
+def _albums_by_ids(ids: list[int]) -> list:
+    ids = [int(i) for i in ids if i]
+    if not ids:
+        return []
+    placeholders = ",".join("?" * len(ids))
+    sql = (
+        "SELECT al.id, al.title, al.cover_path, al.dir_name, al.year,"
+        " ar.id AS artist_id, ar.name AS artist_name, ar.dir_name AS artist_dir,"
+        " (SELECT COUNT(*) FROM tracks t WHERE t.album_id=al.id) AS track_count,"
+        " (SELECT COUNT(*) FROM tracks t WHERE t.album_id=al.id AND t.has_cover=1)"
+        "   AS track_cover_count"
+        " FROM albums al LEFT JOIN artists ar ON ar.id=al.artist_id"
+        f" WHERE al.id IN ({placeholders})"
+    )
+    return get_db().execute(sql, ids).fetchall()
+
+
+# --------------------------------------------------------------------------
+# 封面处理
+# --------------------------------------------------------------------------
+def album_cover_path(album, root: Path | None) -> Path | None:
+    cover_path = album["cover_path"] if "cover_path" in album.keys() else None
+    if cover_path and os.path.isfile(cover_path):
+        return Path(cover_path)
+    if root is None or not album["artist_dir"] or not album["dir_name"]:
+        return None
+    candidate = Path(root) / album["artist_dir"] / album["dir_name"] / ALBUM_COVER_FILENAME
+    return candidate
+
+
+def current_album_cover(album, root: Path | None) -> dict:
+    """读取专辑当前封面（优先目录 cover.jpg，其次内嵌封面）。"""
+    path = album_cover_path(album, root)
+    if path is not None and path.is_file():
+        try:
+            data = path.read_bytes()
+            info = inspect_image(data)
+            if info.get("width"):
+                return {"data": data, "info": info, "path": path, "from": "file"}
+        except OSError:
+            pass
+
+    tracks = get_tracks_by_album_id(album["id"])
+    for track in tracks:
+        if not track["has_cover"]:
+            continue
+        data_url = get_cover_b64(track["path"])
+        if not data_url or "," not in data_url:
+            continue
+        import base64
+
+        try:
+            data = base64.b64decode(data_url.split(",", 1)[1])
+        except Exception:  # noqa: BLE001
+            continue
+        info = inspect_image(data)
+        if info.get("width"):
+            return {"data": data, "info": info, "path": path, "from": "embedded"}
+
+    return {"data": None, "info": {}, "path": path, "from": "none"}
+
+
+def _needs_cover_action(album, cover_state: dict, actions: dict,
+                        settings: dict) -> str | None:
+    """判断专辑需要哪种封面操作，返回 'missing'/'upgrade'/'compress'/'force'。"""
+    conf = settings.get("cover", {})
+    min_side = int(conf.get("min_side", 1000))
+    max_kb = int(conf.get("max_kb", 2048))
+    compress_side = int(conf.get("compress_max_side", 1500))
+
+    info = cover_state.get("info") or {}
+    exists = bool(info.get("width"))
+    side = int(info.get("width") or 0)
+    kb = round(len(cover_state.get("data") or b"") / 1024, 1)
+
+    if actions.get("cover_force"):
+        return "force"
+    if not exists and (actions.get("cover_missing") or actions.get("cover_upgrade")):
+        return "missing"
+    # 目标分辨率 0 = 最高：只要有封面就尝试按音源最高画质重取（不值得替换时后面会跳过）
+    if exists and actions.get("cover_upgrade") and (min_side <= 0 or side < min_side):
+        return "upgrade"
+    # 「覆盖已有更清晰的封面」：不论现有封面多清晰，都重新抓取覆盖
+    if exists and actions.get("cover_upgrade") and conf.get("overwrite_clearer"):
+        return "upgrade"
+    if exists and actions.get("cover_compress") and compress_side > 0 and (
+        (max_kb > 0 and kb > max_kb) or side > compress_side
+    ):
+        return "compress"
+    return None
+
+
+def _write_album_cover_file(album, data: bytes, root: Path | None) -> Path | None:
+    if root is None:
+        return None
+    target_dir = Path(root) / (album["artist_dir"] or "") / (album["dir_name"] or "")
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / ALBUM_COVER_FILENAME
+        target.write_bytes(data)
+        get_db().execute(
+            "UPDATE albums SET cover_path=?, updated_at=? WHERE id=?",
+            (str(target), __import__("time").time(), album["id"]),
+        )
+        return target
+    except OSError as exc:
+        logger.warning("写入专辑封面失败 %s: %s", album["title"], exc)
+        return None
+
+
+def _embed_cover(album_id: int, data: bytes, mime: str = "image/jpeg",
+                 only_missing: bool = True) -> int:
+    """把封面写入音频内嵌标签，返回写入数量。"""
+    written = 0
+    for track in get_tracks_by_album_id(album_id):
+        if only_missing and track["has_cover"]:
+            continue
+        try:
+            write_cover(track["path"], data, mime)
+            update_track_metadata(track["id"], {"has_cover": 1})
+            written += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("写入内嵌封面失败 %s: %s", track["filename"], exc)
+    return written
+
+
+def _scrape_for_album(album, settings: dict | None = None) -> tuple[dict | None, object]:
+    """用专辑内第一首有效曲目发起刮削。"""
+    tracks = get_tracks_by_album_id(album["id"])
+    if not tracks:
+        return None, None
+    tracks = sorted(
+        tracks,
+        key=lambda t: (t["disc_num"] or 0, t["track_num"] or 0, t["filename"]),
+    )
+    candidate = tracks[0]
+    for track in tracks:
+        if (track["title"] or "").strip() and (track["artist"] or "").strip():
+            candidate = track
+            break
+    meta = {
+        "title": candidate["title"],
+        "artist": candidate["artist"],
+        "album": candidate["album"],
+    }
+    return (
+        scraper.scrape_with_priority(
+            candidate["path"], meta, (settings or {}).get("sources")
+        ),
+        candidate,
+    )
+
+
+def process_album_cover(album, action: str, actions: dict,
+                        settings: dict) -> dict:
+    """执行单张专辑的封面操作，返回 {changed, saved_bytes, message}。"""
+    root = get_library_root()
+    conf = settings.get("cover", {})
+    state = current_album_cover(album, root)
+    info = state.get("info") or {}
+    old_bytes = len(state.get("data") or b"")
+    old_side = int(info.get("width") or 0)
+
+    new_data = None
+    note = ""
+
+    if action in ("missing", "upgrade", "force"):
+        scraped, _ = _scrape_for_album(album, settings)
+        if scraped:
+            source = scraped.get("_source") or ""
+            source_id = scraped.get("_id") or ""
+            fetched = fetch_high_res_cover(
+                source, source_id, int(conf.get("min_side", 1000))
+            )
+            if fetched:
+                new_data = fetched["data"]
+                note = (
+                    f"{fetched['width']}×{fetched['height']}"
+                    f"（{SOURCE_NAMES.get(source, source)}）"
+                )
+            elif scraped.get("_cover_data"):
+                import base64
+
+                new_data = base64.b64decode(scraped["_cover_data"])
+                note = "500×500（刮削接口）"
+
+    if new_data:
+        new_info = inspect_image(new_data)
+        new_side = int(new_info.get("width") or 0)
+        # 「覆盖已有更清晰的封面」开启时不比较清晰度，直接覆盖
+        if (
+            old_side and new_side and new_side <= old_side * 1.02
+            and action != "force"
+            and not conf.get("overwrite_clearer")
+        ):
+            new_data = None
+            note = ""
+        elif conf.get("require_square") and new_info and not is_square(new_info):
+            new_data = None
+            note = "非正方形，已跳过"
+
+    if new_data is None and action == "compress":
+        new_data = state.get("data")
+
+    if new_data is None:
+        if action == "compress" and not state.get("data"):
+            return {"changed": False, "saved_bytes": 0, "message": "无封面可压缩"}
+        return {"changed": False, "saved_bytes": 0, "message": note or "未找到更清晰的封面"}
+
+    new_info = inspect_image(new_data) or {}
+
+    # 压缩：超出边长或体积上限时重新编码；compress_max_side 为 0 表示「不压缩」
+    final_data = new_data
+    mime = "image/jpeg"
+    compress_side = int(conf.get("compress_max_side", 1500))
+    try:
+        need_compress = (
+            compress_side > 0
+            and conf.get("compress_oversize", True)
+            and (
+                max(new_info.get("width", 0), new_info.get("height", 0))
+                > compress_side
+                or (
+                    int(conf.get("max_kb", 2048)) > 0
+                    and len(new_data) > int(conf.get("max_kb", 2048)) * 1024
+                )
+            )
+        )
+        if need_compress:
+            final_data, mime = optimize_cover(
+                new_data,
+                max_side=compress_side,
+                quality=int(conf.get("jpeg_quality", 92)),
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("封面压缩失败（按原图写入）: %s", exc)
+
+    changed = False
+    if conf.get("sync_folder_cover", True):
+        written = _write_album_cover_file(album, final_data, root)
+        changed = written is not None
+    if conf.get("embed_missing", True):
+        # 压缩场景的目标就是减小体积，因此连同已有内嵌封面一起重写；
+        # 升级/补齐场景默认只补写缺失的内嵌封面，避免大库批量重写过慢。
+        embed_all = bool(actions.get("cover_embed_all")) or action == "compress"
+        embedded = _embed_cover(
+            album["id"], final_data, mime, only_missing=not embed_all
+        )
+        changed = changed or embedded > 0
+
+    saved = max(0, old_bytes - len(final_data))
+    final_info = inspect_image(final_data) or {}
+    message = note or (
+        f"{final_info.get('width', '?')}×{final_info.get('height', '?')}"
+    )
+    if saved:
+        message += f"，节省 {round(saved / 1024)} KB"
+    return {"changed": changed, "saved_bytes": saved, "message": message}
+
+
+# --------------------------------------------------------------------------
+# 标签 / 歌词处理
+# --------------------------------------------------------------------------
+def plan_tag_changes(track, scraped: dict | None, tag_settings: dict) -> dict:
+    """计算需要写入的标签字段（只返回真正发生变化的字段）。"""
+    current = {
+        "title": track["title"] or "",
+        "artist": track["artist"] or "",
+        "album": track["album"] or "",
+        "album_artist": track["album_artist"] or "",
+        "year": track["year"] or "",
+        "track_num": track["track_num"],
+    }
+    target = dict(current)
+
+    if scraped and tag_settings.get("fill_missing", True):
+        for key in ("title", "artist", "album", "album_artist", "year", "track_num"):
+            if not str(current.get(key) or "").strip() and scraped.get(key):
+                target[key] = scraped[key]
+
+    normalize_ws = tag_settings.get("normalize_whitespace", True)
+    normalize_sep = tag_settings.get("normalize_artist_sep", True)
+    if normalize_ws or tag_settings.get("strip_junk_suffix", True):
+        target["title"] = clean_title(
+            target["title"], target["track_num"], tag_settings
+        )
+    if normalize_ws:
+        target["album"] = clean_album(target["album"])
+        target["year"] = normalize_year(target["year"])
+    if normalize_ws or normalize_sep:
+        separator = tag_settings.get("artist_separator", "、")
+        target["artist"] = clean_artist(
+            target["artist"], separator, normalize=normalize_ws
+        )
+        target["album_artist"] = clean_artist(
+            target["album_artist"] or target["artist"],
+            separator,
+            normalize=normalize_ws,
+        )
+
+    if tag_settings.get("auto_track_number", True) and not target.get("track_num"):
+        match = _LEADING_TRACK_RE.match(os.path.basename(track["filename"] or ""))
+        if match:
+            target["track_num"] = int(match.group(1))
+
+    if not target.get("album_artist") and target.get("artist"):
+        target["album_artist"] = target["artist"]
+
+    changes = {}
+    for key, value in target.items():
+        old = current.get(key)
+        if str(old or "").strip() == str(value or "").strip():
+            continue
+        if key == "track_num":
+            try:
+                if old is not None and int(old) == int(value):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        changes[key] = value
+    return changes
+
+
+def _relink_track(track_id: int, artist: str, album: str, year=None) -> None:
+    """标签里的艺术家/专辑变了之后，重建关联关系。"""
+    library_id = get_current_library_id()
+    new_artist_id = ensure_artist(artist, library_id=library_id) if artist else None
+    new_album_id = None
+    if album and new_artist_id:
+        new_album_id = ensure_album(
+            album, new_artist_id, year=year, library_id=library_id
+        )
+    update_track_metadata(
+        track_id,
+        {
+            "artist_id": new_artist_id,
+            "album_id": new_album_id,
+            "track_artist": artist or None,
+        },
+    )
+
+
+def _needs_lyrics(track, actions: dict, lyric_settings: dict) -> bool:
+    """歌词是否需要处理：缺失时看「自动补全」，已有歌词只看「覆盖已有歌词」。"""
+    if not actions.get("lyrics"):
+        return False
+    if track["has_lyrics"]:
+        return bool(lyric_settings.get("overwrite"))
+    return bool(lyric_settings.get("fill_missing", True))
+
+
+def process_track_metadata(track, actions: dict, settings: dict) -> dict:
+    """处理单首曲目的标签 / 歌词，返回 {changed, message}。"""
+    tag_settings = settings.get("tags", {})
+    lyric_settings = settings.get("lyrics", {})
+
+    need_lyrics = _needs_lyrics(track, actions, lyric_settings)
+    missing_core = not (track["title"] or "").strip() or not (track["artist"] or "").strip()
+
+    scraped = None
+    meta = {
+        "title": track["title"],
+        "artist": track["artist"],
+        "album": track["album"],
+    }
+    if actions.get("tags") or need_lyrics or missing_core:
+        scraped = scraper.scrape_with_priority(
+            track["path"], meta, settings.get("sources")
+        )
+
+    # Apple Music 不提供歌词：首选音源命中但缺歌词时，按剩余音源顺序补齐
+    lyrics_text = (scraped or {}).get("lyrics") or ""
+    if need_lyrics and not lyrics_text:
+        lyrics_text = (
+            scraper.fetch_lyrics(track["path"], meta, settings.get("sources")) or ""
+        )
+
+    changed_fields = {}
+    if actions.get("tags"):
+        changed_fields = plan_tag_changes(track, scraped, tag_settings)
+
+    wrote = False
+    if changed_fields:
+        try:
+            write_metadata(track["path"], changed_fields)
+            wrote = True
+            update_track_metadata(track["id"], changed_fields)
+            if changed_fields.get("artist") or changed_fields.get("album"):
+                _relink_track(
+                    track["id"],
+                    changed_fields.get("artist") or track["artist"],
+                    changed_fields.get("album") or track["album"],
+                    year=changed_fields.get("year") or track["year"],
+                )
+            recalc_pending(track["id"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("写入标签失败 %s: %s", track["filename"], exc)
+            return {"changed": False, "error": str(exc)}
+
+    lyrics_written = False
+    if need_lyrics and lyrics_text:
+        try:
+            write_lyrics(track["path"], lyrics_text)
+            update_track_metadata(track["id"], {"has_lyrics": 1})
+            lyrics_written = True
+            wrote = True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("写入歌词失败 %s: %s", track["filename"], exc)
+
+    notes = []
+    if changed_fields:
+        notes.append("标签 " + "、".join(changed_fields.keys()))
+    if lyrics_written:
+        notes.append("歌词")
+    return {"changed": wrote, "message": "、".join(notes) or "无需改动"}
+
+
+# --------------------------------------------------------------------------
+# 计划与执行
+# --------------------------------------------------------------------------
+def build_plan(scope: dict, actions: dict, settings: dict,
+               library_id: int | None = None) -> dict:
+    """生成刷洗预览：涉及多少专辑/曲目、预计可省多少空间。"""
+    library_id = _library_id_or_current(library_id)
+    albums, tracks = resolve_scope(scope, library_id)
+    root = get_library_root()
+
+    cover_targets = []
+    saved_estimate = 0
+    max_kb = int(settings.get("cover", {}).get("max_kb", 2048))
+    compress_side = int(settings.get("cover", {}).get("compress_max_side", 1500))
+
+    if any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
+                                    "cover_compress", "cover_force")):
+        for album in albums:
+            state = current_album_cover(album, root)
+            action = _needs_cover_action(album, state, actions, settings)
+            if not action:
+                continue
+            cover_targets.append(
+                {
+                    "album_id": album["id"],
+                    "title": album["title"],
+                    "artist": album["artist_name"] or "未知艺术家",
+                    "action": action,
+                    "cover_side": (state.get("info") or {}).get("width") or 0,
+                }
+            )
+            info = state.get("info") or {}
+            if (
+                info.get("width")
+                and compress_side > 0
+                and settings.get("cover", {}).get("compress_oversize", True)
+            ):
+                kb = len(state.get("data") or b"") / 1024
+                if max_kb > 0 and (kb > max_kb or info["width"] > compress_side):
+                    saved_estimate += int(
+                        max(0, len(state.get("data") or b"") - max_kb * 1024)
+                    )
+
+    track_targets = []
+    if any(actions.get(k) for k in ("tags", "lyrics")):
+        for track in tracks:
+            need_tags = bool(actions.get("tags")) and (
+                not (track["title"] or "").strip()
+                or not (track["artist"] or "").strip()
+                or track["pending"]
+            )
+            need_lyrics = _needs_lyrics(track, actions, settings.get("lyrics", {}))
+            if need_tags or need_lyrics:
+                track_targets.append(track["id"])
+
+    return {
+        "albums": len(cover_targets),
+        "tracks": len(track_targets),
+        "total_steps": len(cover_targets) + len(track_targets),
+        "saved_bytes_estimate": saved_estimate,
+        "cover_samples": cover_targets[:8],
+        "scope": {
+            "albums": len(albums),
+            "tracks": len(tracks),
+        },
+    }
+
+
+def run_wash(job, scope: dict, actions: dict, settings: dict,
+             library_id: int | None = None) -> dict:
+    """刷洗任务主体（在后台线程 + 应用上下文中执行）。"""
+    library_id = _library_id_or_current(library_id)
+    albums, tracks = resolve_scope(scope, library_id)
+    root = get_library_root()
+
+    cover_targets = []
+    if any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
+                                    "cover_compress", "cover_force")):
+        for album in albums:
+            state = current_album_cover(album, root)
+            action = _needs_cover_action(album, state, actions, settings)
+            if action:
+                cover_targets.append((album, action))
+
+    track_targets = []
+    if any(actions.get(k) for k in ("tags", "lyrics")):
+        for track in tracks:
+            need_tags = bool(actions.get("tags")) and (
+                not (track["title"] or "").strip()
+                or not (track["artist"] or "").strip()
+                or track["pending"]
+            )
+            need_lyrics = _needs_lyrics(track, actions, settings.get("lyrics", {}))
+            if need_tags or need_lyrics:
+                track_targets.append(track)
+
+    job.set_total(len(cover_targets) + len(track_targets))
+    job.log(
+        f"范围解析完成：专辑 {len(albums)} 张，曲目 {len(tracks)} 首；"
+        f"待处理封面 {len(cover_targets)} 张、曲目 {len(track_targets)} 首"
+    )
+    if not cover_targets and not track_targets:
+        job.set_message("没有需要刷洗的内容")
+        return {"message": "没有需要刷洗的内容"}
+
+    for index, (album, action) in enumerate(cover_targets, start=1):
+        if job.cancel_event.is_set():
+            break
+        try:
+            result = process_album_cover(album, action, actions, settings)
+            if result.get("changed"):
+                job.bump("succeeded")
+            else:
+                job.bump("skipped")
+            job.bytes_saved += int(result.get("saved_bytes") or 0)
+            job.log(
+                f"[封面 {index}/{len(cover_targets)}] {album['artist_name'] or '未知'} - "
+                f"{album['title']}：{result.get('message')}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            job.bump("failed")
+            job.log(f"封面处理失败：{album['title']} - {exc}", level="error")
+        finally:
+            job.bump("processed")
+            commit()
+
+    for index, track in enumerate(track_targets, start=1):
+        if job.cancel_event.is_set():
+            break
+        try:
+            result = process_track_metadata(track, actions, settings)
+            if result.get("error"):
+                job.bump("failed")
+                job.log(f"标签处理失败：{track['filename']} - {result['error']}", level="error")
+            elif result.get("changed"):
+                job.bump("succeeded")
+                job.log(f"[曲目 {index}/{len(track_targets)}] {track['filename']}：{result.get('message')}")
+            else:
+                job.bump("skipped")
+        except Exception as exc:  # noqa: BLE001
+            job.bump("failed")
+            job.log(f"曲目处理失败：{track['filename']} - {exc}", level="error")
+        finally:
+            job.bump("processed")
+            if index % 10 == 0:
+                commit()
+
+    commit()
+    summary = (
+        f"刷洗完成：成功 {job.succeeded}，跳过 {job.skipped}，失败 {job.failed}"
+    )
+    if job.bytes_saved:
+        summary += f"，节省约 {round(job.bytes_saved / 1024 / 1024, 1)} MB"
+    if job.cancel_event.is_set():
+        summary = "任务已取消：" + summary
+    job.set_message(summary)
+    try:
+        add_op_log(
+            __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "wash",
+            summary,
+            library_id=library_id,
+        )
+        commit()
+    except Exception:  # noqa: BLE001
+        logger.debug("写入刷洗日志失败", exc_info=True)
+    return {"message": summary}

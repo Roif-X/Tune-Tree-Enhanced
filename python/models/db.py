@@ -167,6 +167,26 @@ def init_db():
             updated_at REAL
         );
 
+        -- 后台任务运行记录（刷洗 / 刮削 / 扫描），供「任务进度和日志」页回看
+        CREATE TABLE IF NOT EXISTS job_runs (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id      TEXT NOT NULL,
+            job_type    TEXT NOT NULL,
+            title       TEXT NOT NULL,
+            status      TEXT NOT NULL,
+            total       INTEGER DEFAULT 0,
+            processed   INTEGER DEFAULT 0,
+            succeeded   INTEGER DEFAULT 0,
+            failed      INTEGER DEFAULT 0,
+            skipped     INTEGER DEFAULT 0,
+            bytes_saved INTEGER DEFAULT 0,
+            message     TEXT,
+            detail      TEXT,
+            created_at  REAL NOT NULL,
+            finished_at REAL,
+            library_id  INTEGER
+        );
+
         CREATE TABLE IF NOT EXISTS task_config (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
             scrape_enabled  INTEGER DEFAULT 0,
@@ -240,6 +260,10 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_asf_verdict ON artist_similarity_feedback(verdict);",
         "CREATE INDEX IF NOT EXISTS idx_cooldown_until ON track_cooldown(cooldown_until);",
         "CREATE INDEX IF NOT EXISTS idx_log_library_id ON op_log(library_id);",
+        "CREATE INDEX IF NOT EXISTS idx_job_runs_created ON job_runs(created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_job_runs_type ON job_runs(job_type);",
+        "CREATE INDEX IF NOT EXISTS idx_tracks_has_cover ON tracks(library_id, has_cover);",
+        "CREATE INDEX IF NOT EXISTS idx_tracks_has_lyrics ON tracks(library_id, has_lyrics);",
     ]:
         try:
             db.execute(idx_sql)

@@ -1,22 +1,30 @@
-version: '3'
 services:
   tune-tree:
-    image: meidlinger1024/tune-tree:latest
+    # 镜像来自 GitHub Actions 构建并推送到 GHCR，名称必须全小写
+    image: ghcr.io/roif-x/tune-tree-enhanced:latest
+    # 本地构建时自动使用当前目录；只用现成镜像可删掉这一行
+    build: .
     container_name: tune-tree
-    restart: always
+    restart: unless-stopped
     ports:
       - "15000:5000"
-    volumes:
-      # 填写自己宿主机的路径，映射进容器，后续页面音乐库配置时使用，可以多音乐库映射和配置
-      - ./path_to_music:/app/music
-      # 数据库路径，持久化存储配置
-      - ./path_to_db:/app/db
+
     environment:
       - TZ=Asia/Shanghai
-      # 后端校验秘钥
-      - ACCESS_KEY=tunetree-2026
-      # 数据库路径
+      # 登录密钥：示例值公开，部署前必须换成自己的随机串，否则等于没有鉴权
+      - ACCESS_KEY=请改成你的随机密钥
+      # 数据库目录，必须指向下面的挂载卷，否则重建容器后配置全部丢失
       - DB_ROOT=/app/db
-      # TTML 逐字歌词服务（可选，见 README「TTML 逐字歌词服务」）
+      # TTML 逐字歌词服务（可选，未配置时相关功能不可用，不影响其他功能）
+      # 容器内访问宿主机服务用 host.docker.internal；同一 compose 网络则填服务名
       # - TTML_API_BASE=http://host.docker.internal:8383
       # - TTML_API_TOKEN=
+
+    volumes:
+      # 宿主机音乐目录:容器内路径，可多写几条挂载不同曲库
+      # Windows 示例：- D:/Music:/app/music
+      - ./music:/app/music
+      # 数据库持久化目录
+      - ./db:/app/db
+    # 「刷洗 → 库外单文件 → 浏览…」看到的是容器内路径，
+    # 想让它能选到其他目录，需要在这里额外挂载，例如 - D:/Temp:/media/temp

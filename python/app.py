@@ -11,6 +11,7 @@ from flask import Flask, request
 from config import SECRET_KEY
 from models.db import init_db, close_db
 from api.routes import api_bp
+from api.studio_routes import studio_bp
 from api.ttml_routes import ttml_bp
 from services.task_service import set_app, update_scheduler
 
@@ -58,6 +59,7 @@ app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024 * 1024  # 2GB
 
 # 注册蓝图
 app.register_blueprint(api_bp)
+app.register_blueprint(studio_bp)
 app.register_blueprint(ttml_bp)
 
 # 在模块加载时就设置 Flask 实例，供后台线程（扫描/后台工作）获取应用上下文。
@@ -73,7 +75,7 @@ def _apply_cache_headers(resp):
     path = request.path
     if path.startswith("/static/"):
         resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-    elif path == "/" or path.startswith("/api/"):
+    elif path in ("/", "/classic") or path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-cache"
     return resp
 

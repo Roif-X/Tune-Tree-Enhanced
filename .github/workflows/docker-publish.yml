@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       push:
-        description: "Push image to Docker Hub"
+        description: "Push image to GitHub Container Registry"
         type: boolean
         default: true
       tag:
@@ -17,11 +17,13 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 env:
-  # 默认推送到 Docker Hub 的 meidlinger1024/tune-tree
-  # 如需修改，可在仓库 Settings -> Variables 里增加 DOCKERHUB_REPO
-  IMAGE_NAME: ${{ vars.DOCKERHUB_REPO || 'meidlinger1024/tune-tree' }}
+  # 推送到 GitHub Container Registry（ghcr.io），无需额外密钥，使用内置 GITHUB_TOKEN
+  # 如需改名，在仓库 Settings -> Variables 里配置 GHCR_IMAGE，例如 ghcr.io/账号/仓库名
+  # 注意：GHCR 的镜像名必须全小写
+  IMAGE_NAME: ${{ vars.GHCR_IMAGE || 'ghcr.io/roif-x/tune-tree-enhanced' }}
 
 concurrency:
   group: docker-${{ github.ref }}
@@ -41,12 +43,13 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to Docker Hub
+      - name: Log in to GHCR
         if: ${{ github.event_name == 'push' || inputs.push }}
         uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract metadata (tags, labels)
         id: meta

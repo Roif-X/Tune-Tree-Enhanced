@@ -1,0 +1,270 @@
+/* TuneTree Enhanced — 公共基础：请求、状态、格式化、交互小件 */
+(function () {
+  "use strict";
+
+  const TOKEN_KEY = "tt_studio_token";
+
+  const state = {
+    token: localStorage.getItem(TOKEN_KEY) || "",
+    page: "overview",
+    overview: null,
+    status: null,
+    settings: null,
+    defaults: null,
+    sources: [],
+    library: {
+      filter: "all",
+      q: "",
+      sort: "artist",
+      page: 1,
+      size: 24,
+      selection: new Set(),
+    },
+    wash: {
+      scope: "all",
+      actions: {
+        cover_missing: true,
+        cover_upgrade: true,
+        cover_compress: false,
+        cover_force: false,
+        cover_embed_all: false,
+        tags: false,
+        lyrics: true,
+      },
+      preview: null,
+      job: null,
+    },
+    jobsTimer: null,
+    timers: [],
+  };
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function icon(name, cls) {
+    return `<svg class="ico ${cls || ""}"><use href="#i-${name}"/></svg>`;
+  }
+
+  function fmtBytes(bytes, digits) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+    const value = n / Math.pow(1024, i);
+    return value.toFixed(i === 0 ? 0 : digits == null ? 1 : digits) + " " + units[i];
+  }
+
+  function fmtNum(value) {
+    return (Number(value) || 0).toLocaleString("zh-CN");
+  }
+
+  function fmtPercent(part, total) {
+    if (!total) return "0%";
+    return ((part / total) * 100).toFixed(1).replace(/\.0$/, "") + "%";
+  }
+
+  function fmtDuration(seconds) {
+    const s = Math.max(0, Math.round(Number(seconds) || 0));
+    if (s < 60) return `${s} 秒`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m} 分 ${s % 60} 秒`;
+    return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+  }
+
+  function fmtBitrate(bps) {
+    const n = Number(bps) || 0;
+    if (!n) return "—";
+    return Math.round(n / 1000) + " kbps";
+  }
+
+  function fmtFormat(ext) {
+    return (ext || "").toUpperCase() || "—";
+  }
+
+  function timeAgo(value) {
+    if (!value) return "—";
+    const ts = typeof value === "number" ? value * 1000 : Date.parse(String(value).replace(" ", "T"));
+    if (!ts || Number.isNaN(ts)) return String(value);
+    const diff = Math.max(0, (Date.now() - ts) / 1000);
+    if (diff < 60) return "刚刚";
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+    if (diff < 86400 * 7) return `${Math.floor(diff / 86400)} 天前`;
+    return new Date(ts).toLocaleDateString("zh-CN");
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return "—";
+    const date = new Date(Number(ts) * 1000);
+    return date.toLocaleString("zh-CN", { hour12: false });
+  }
+
+  async function api(path, options) {
+    const opts = Object.assign({ method: "GET" }, options || {});
+    const headers = Object.assign({ "X-Token": state.token }, opts.headers || {});
+    if (opts.body && !(opts.body instanceof FormData)) {
+      headers["Content-Type"] = "application/json";
+      if (typeof opts.body !== "string") opts.body = JSON.stringify(opts.body);
+    }
+    const resp = await fetch(path, Object.assign({}, opts, { headers }));
+    if (resp.status === 401) {
+      showLogin("登录状态已失效，请重新输入访问密钥");
+      throw new Error("未授权");
+    }
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch (err) {
+      data = null;
+    }
+    if (!resp.ok) {
+      const message = (data && (data.message || data.error)) || `请求失败（${resp.status}）`;
+      const error = new Error(message);
+      error.status = resp.status;
+      error.data = data;
+      throw error;
+    }
+    return data;
+  }
+
+  function coverUrl(item, tokenized) {
+    const url = item && item.cover && item.cover.url;
+    if (!url) return "";
+    if (tokenized === false) return url;
+    const sep = url.includes("?") ? "&" : "?";
+    return `${url}${sep}token=${encodeURIComponent(state.token)}`;
+  }
+
+  // ---------------- 提示 ----------------
+  function toast(message, type) {
+    const box = $("#toasts");
+    if (!box) return;
+    const node = document.createElement("div");
+    node.className = "toast " + (type || "");
+    node.textContent = message;
+    box.appendChild(node);
+    setTimeout(() => {
+      node.style.opacity = "0";
+      node.style.transform = "translateY(6px)";
+      node.style.transition = "0.2s ease";
+      setTimeout(() => node.remove(), 220);
+    }, type === "error" ? 4800 : 2800);
+  }
+
+  let confirmResolver = null;
+  function confirmBox(title, text, okText) {
+    $("#confirm-title").textContent = title || "确认操作";
+    $("#confirm-text").textContent = text || "";
+    $("#confirm-ok").textContent = okText || "确认";
+    $("#confirm-mask").hidden = false;
+    return new Promise((resolve) => {
+      confirmResolver = resolve;
+    });
+  }
+  function closeConfirm(result) {
+    $("#confirm-mask").hidden = true;
+    if (confirmResolver) {
+      const fn = confirmResolver;
+      confirmResolver = null;
+      fn(result);
+    }
+  }
+
+  // ---------------- 抽屉 ----------------
+  let drawerOnClose = null;
+  function openDrawer(title, sub, bodyHtml, footHtml, onClose) {
+    $("#drawer-title").textContent = title || "详情";
+    $("#drawer-sub").textContent = sub || "";
+    $("#drawer-body").innerHTML = bodyHtml || "";
+    $("#drawer-foot").innerHTML = footHtml || "";
+    $("#drawer-mask").hidden = false;
+    $("#drawer").hidden = false;
+    drawerOnClose = onClose || null;
+  }
+  function closeDrawer() {
+    $("#drawer-mask").hidden = true;
+    $("#drawer").hidden = true;
+    $("#drawer-body").innerHTML = "";
+    $("#drawer-foot").innerHTML = "";
+    if (drawerOnClose) {
+      const fn = drawerOnClose;
+      drawerOnClose = null;
+      fn();
+    }
+  }
+
+  // ---------------- 登录 ----------------
+  function showLogin(message) {
+    $("#login").hidden = false;
+    $("#app").hidden = true;
+    $("#login-error").textContent = message || "";
+    setTimeout(() => $("#login-key").focus(), 60);
+  }
+
+  // ---------------- 轮询 ----------------
+  function poll(fn, interval) {
+    const timer = setInterval(() => {
+      try {
+        fn();
+      } catch (err) {
+        console.warn(err);
+      }
+    }, interval);
+    state.timers.push(timer);
+    return timer;
+  }
+  function clearTimers() {
+    state.timers.forEach((timer) => clearInterval(timer));
+    state.timers = [];
+  }
+
+  // ---------------- 事件绑定 ----------------
+  document.addEventListener("DOMContentLoaded", () => {
+    $("#confirm-ok").addEventListener("click", () => closeConfirm(true));
+    $("#confirm-cancel").addEventListener("click", () => closeConfirm(false));
+    $("#confirm-mask").addEventListener("click", (event) => {
+      if (event.target === $("#confirm-mask")) closeConfirm(false);
+    });
+    $("#drawer-close").addEventListener("click", closeDrawer);
+    $("#drawer-mask").addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        if (!$("#confirm-mask").hidden) closeConfirm(false);
+        else if (!$("#drawer").hidden) closeDrawer();
+      }
+    });
+  });
+
+  window.TT = {
+    state,
+    $,
+    $$,
+    esc,
+    icon,
+    fmtBytes,
+    fmtNum,
+    fmtPercent,
+    fmtDuration,
+    fmtBitrate,
+    fmtFormat,
+    timeAgo,
+    fmtTime,
+    api,
+    coverUrl,
+    toast,
+    confirm: confirmBox,
+    openDrawer,
+    closeDrawer,
+    showLogin,
+    poll,
+    clearTimers,
+  };
+})();

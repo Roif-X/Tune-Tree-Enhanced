@@ -1,0 +1,732 @@
+/* 视图：刷洗元数据（范围 + 动作 + 预览 + 实时进度） */
+(function () {
+  "use strict";
+  const { $, $$, esc, icon, api, toast, fmtNum, fmtBytes, fmtDuration } = window.TT;
+
+  const FILTER_LABELS = {
+    all: "全部专辑",
+    missing_cover: "缺失封面",
+    has_cover: "已有封面",
+    low_res: "低清封面",
+    oversize: "超大封面",
+    missing_lyrics: "缺失歌词",
+    abnormal: "异常歌曲",
+  };
+
+  const ACTION_LIST = [
+    { key: "cover_missing", label: "补全缺失封面", hint: "为没有封面文件的专辑抓取封面，并写入专辑目录与缺失的内嵌标签。" },
+    { key: "cover_upgrade", label: "升级低清封面", hint: "仅在音源能提供更高分辨率封面时替换，不会主动降级。" },
+    { key: "cover_compress", label: "压缩超大封面", hint: "把现有封面统一压到「刷洗参数」的目标分辨率与体积上限以内，不重新抓图，直接减小曲库占用。" },
+    { key: "tags", label: "规范标签写法", hint: "按下方「刷洗参数」清理空白与全角字符、去除音质广告后缀、补齐缺失字段与音轨号。" },
+    { key: "lyrics", label: "补全缺失歌词", hint: "按下方音源顺序获取歌词并写入标签；是否覆盖已有歌词由「刷洗参数」控制。" },
+    { key: "cover_force", label: "强制替换全部封面", hint: "忽略现有封面画质，按音源结果重新写入。谨慎使用，可能降级。" },
+    { key: "cover_embed_all", label: "同时重写内嵌封面", hint: "把新封面写入每首曲目的内嵌标签，效果最完整，耗时与磁盘写入也最大。" },
+  ];
+
+  const SCOPES = [
+    { key: "all", label: "全部曲库", desc: "对整库执行所选动作" },
+    { key: "filter", label: "当前筛选结果", desc: "沿用曲库预览中的筛选条件" },
+    { key: "selection", label: "已选专辑", desc: "曲库预览中勾选的专辑" },
+    { key: "abnormal", label: "异常歌曲", desc: "标签缺失或刮削失败的曲目" },
+    { key: "external", label: "库外单文件", desc: "不入库，直接处理单个音频文件" },
+  ];
+
+  const EXT_ACTIONS = [
+    { key: "cover", label: "封面", hint: "按刷洗音源顺序抓取封面，写入内嵌标签。" },
+    { key: "tags", label: "标签", hint: "按下方「刷洗参数」补齐与规范化标签。" },
+    { key: "lyrics", label: "歌词", hint: "缺歌词时补全；已有歌词需开启「覆盖已有歌词」才会替换。" },
+    { key: "save_cover_file", label: "同时保存同目录 cover.jpg", hint: "在文件所在目录写入或覆盖 cover.jpg，谨慎用于下载目录。" },
+  ];
+
+  let externalPath = "";
+  let externalInfo = null;
+  let externalBusy = false;
+  const extActions = { tags: true, cover: true, lyrics: true, save_cover_file: false };
+
+  let preview = null;
+  let runningJob = null;
+  let pollTimer = null;
+  let draft = null;
+  let paramsDirty = false;
+
+  const SOURCE_LABELS = { apple: "Apple Music", qq: "QQ音乐", cloud: "网易云音乐", kugou: "酷狗音乐" };
+
+  const wash = () => window.TT.state.wash;
+
+  function wseg(field, value, options, suffix) {
+    return `<div class="seg">${options
+      .map((opt) => `<button type="button" data-wfield="${field}" data-value="${opt.value}"
+        class="${Number(value) === Number(opt.value) ? "is-active accent" : ""}">${opt.label}${opt.noSuffix ? "" : suffix || ""}</button>`)
+      .join("")}</div>`;
+  }
+
+  function wswitch(field, checked) {
+    return `<label class="switch"><input type="checkbox" data-wtoggle="${field}" ${checked ? "checked" : ""}><i></i></label>`;
+  }
+
+  function wrow(label, hint, control) {
+    return `<div class="form-row">
+      <div><div class="label">${label}</div>${hint ? `<div class="hint">${hint}</div>` : ""}</div>
+      <div class="control">${control}</div>
+    </div>`;
+  }
+
+  function getPath(obj, path) {
+    return path.split(".").reduce((acc, key) => (acc == null ? undefined : acc[key]), obj);
+  }
+
+  function setPath(obj, path, value) {
+    const keys = path.split(".");
+    let node = obj;
+    keys.slice(0, -1).forEach((key) => {
+      if (!node[key] || typeof node[key] !== "object") node[key] = {};
+      node = node[key];
+    });
+    node[keys[keys.length - 1]] = value;
+  }
+
+  function paramsPanel() {
+    if (!draft) return "";
+    const wc = draft.cover;
+    const wt = draft.tags;
+    const noCompress = Number(wc.min_side) === 0;
+    return `
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">${icon("image")}刷洗参数</div>
+          <span class="panel-sub">仅作用于手动刷洗与库外单文件，不联动刮削中心</span>
+        </div>
+        <div class="panel-body">
+          ${wrow("封面目标分辨率", "低于该分辨率的封面才会升级；选「最高」则按音源可拉取的最高画质重取，只在比现有封面更清晰时写入。写库前统一压缩到该分辨率。",
+            wseg("cover.min_side", wc.min_side, [
+              { label: "600", value: 600 }, { label: "800", value: 800 },
+              { label: "1000", value: 1000 }, { label: "1200", value: 1200 },
+              { label: "1500", value: 1500 }, { label: "最高", value: 0, noSuffix: true },
+            ], "px"))}
+          <div id="wash-compress-rows" ${noCompress ? "hidden" : ""}>
+            ${wrow("封面体积上限", "超过上限的封面会被判定为「超大」并重编码；选「不限制」则只按目标分辨率压缩。",
+              wseg("cover.max_kb", wc.max_kb, [
+                { label: "512K", value: 512 }, { label: "1M", value: 1024 },
+                { label: "2M", value: 2048 }, { label: "4M", value: 4096 },
+                { label: "不限制", value: 0, noSuffix: true },
+              ]))}
+            ${wrow("JPEG 质量", "92 为视觉无损的常用档位，越低体积越小。",
+              wseg("cover.jpeg_quality", wc.jpeg_quality, [
+                { label: "85", value: 85 }, { label: "90", value: 90 },
+                { label: "92", value: 92 }, { label: "95", value: 95 },
+              ]))}
+          </div>
+          <div class="hint-box" style="margin:0 0 12px" ${noCompress ? "" : "hidden"}>
+            选「最高」时不压缩：按音源可拉取的原图画质保存，体积上限与 JPEG 质量不再生效。
+          </div>
+          ${wrow("同步生成专辑目录封面", "在专辑目录写入 cover.jpg，便于其他播放器识别。",
+            wswitch("cover.sync_folder_cover", wc.sync_folder_cover))}
+          ${wrow("补齐缺失的内嵌封面", "为没有内嵌封面的曲目写入同一张专辑封面。",
+            wswitch("cover.embed_missing", wc.embed_missing))}
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">${icon("lyrics")}标签与歌词</div>
+          <span class="panel-sub">刷洗时对标签的规范化动作</span>
+        </div>
+        <div class="panel-body">
+          ${wrow("补齐缺失字段", "只填写为空的标题、艺术家、专辑等字段，不覆盖已有内容。",
+            wswitch("tags.fill_missing", wt.fill_missing))}
+          ${wrow("清理空白与全角字符", "统一全角/半角、去除零宽字符与多余空格。",
+            wswitch("tags.normalize_whitespace", wt.normalize_whitespace))}
+          ${wrow("统一多艺术家分隔符", "把分号分隔的艺术家统一为指定符号，避免同名不同写法。",
+            `<div style="display:flex;align-items:center;gap:8px">
+              ${wswitch("tags.normalize_artist_sep", wt.normalize_artist_sep)}
+              <select class="select" data-wselect="tags.artist_separator" style="height:32px">
+                ${["、", "/", ",", "&"].map((s) => `<option value="${s}" ${wt.artist_separator === s ? "selected" : ""}>${s}</option>`).join("")}
+              </select>
+            </div>`)}
+          ${wrow("去除音质广告后缀", "清理「(320K)」「[无损]」「Hi-Res」等与曲名无关的标记。",
+            wswitch("tags.strip_junk_suffix", wt.strip_junk_suffix))}
+          ${wrow("自动补全音轨号", "从文件名开头的序号推断音轨号，便于按顺序整理。",
+            wswitch("tags.auto_track_number", wt.auto_track_number))}
+          ${wrow("覆盖已有歌词", "关闭时只补缺失歌词；开启会用音源歌词替换本地已有内容，谨慎使用。",
+            wswitch("lyrics.overwrite", draft.lyrics.overwrite))}
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">${icon("link")}音源顺序</div>
+          <span class="panel-sub">仅刷洗使用，从上到下依次尝试</span>
+        </div>
+        <div class="panel-body">
+          <div class="source-list">
+            ${draft.sources.map((src, index) => `
+              <div class="source-item">
+                <span class="idx">${index + 1}</span>
+                <span class="name">${esc(SOURCE_LABELS[src] || src)}</span>
+                <button class="icon-btn" data-wsrc-up="${index}" ${index === 0 ? "disabled" : ""} title="上移">${icon("up")}</button>
+                <button class="icon-btn" data-wsrc-down="${index}" ${index === draft.sources.length - 1 ? "disabled" : ""} title="下移">${icon("down")}</button>
+              </div>`).join("")}
+          </div>
+          <div class="hint" style="margin-top:10px">与刮削中心的音源顺序互不影响；自动监视沿用刮削中心的设置。</div>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:14px">
+            <button class="btn primary sm" id="wash-params-save">${icon("check")}保存刷洗参数</button>
+            <span class="hint" id="wash-params-hint">${paramsDirty ? "有未保存的修改" : "参数已保存"}</span>
+          </div>
+        </div>
+      </section>`;
+  }
+
+  function externalResult() {
+    if (!externalInfo) {
+      return `<div class="muted" style="font-size:12px;margin:10px 0 4px">点「浏览…」挑选文件或直接填写路径，再点「检查文件」确认现有标签与封面。</div>`;
+    }
+    const info = externalInfo;
+    return `<div class="ext-result">
+      <div class="ext-head">
+        <strong>${esc(info.filename)}</strong>
+        <span class="muted">${esc((info.ext || "").toUpperCase())} · ${fmtBytes(info.size)}${info.duration ? ` · ${fmtDuration(info.duration)}` : ""}</span>
+      </div>
+      <div class="ext-grid">
+        <div><span class="muted">标题</span><b>${esc(info.title || "（空，将按文件名推测）")}</b></div>
+        <div><span class="muted">艺术家</span><b>${esc(info.artist || "（空）")}</b></div>
+        <div><span class="muted">专辑</span><b>${esc(info.album || "（空）")}</b></div>
+        <div><span class="muted">年份</span><b>${esc(info.year || "（空）")}</b></div>
+        <div><span class="muted">封面</span><b>${info.has_cover ? `${fmtNum(info.cover_side)} px` : "无"}</b></div>
+        <div><span class="muted">歌词</span><b>${info.has_lyrics ? "已有" : "无"}</b></div>
+      </div>
+      <div class="lib-path" title="${esc(info.path)}">${esc(info.dir)}</div>
+    </div>`;
+  }
+
+  function externalPanel() {
+    return `
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">${icon("disc")}库外单文件</div>
+          <span class="panel-sub">不入库，直接处理单个音频文件</span>
+        </div>
+        <div class="panel-body">
+          <div class="form-row">
+            <div><div class="label">文件路径</div><div class="hint">可直接粘贴绝对路径，或点「浏览…」在服务端目录里挑选；Docker 部署时这里是容器内的路径。</div></div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input class="input wide" id="ext-path" value="${esc(externalPath)}" placeholder="例如 D:\\Downloads\\晴天.mp3">
+              <button class="btn" id="ext-browse">${icon("folder")}浏览…</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;margin:4px 0 12px">
+            <button class="btn" id="ext-inspect">${icon("search")}检查文件</button>
+          </div>
+          <div id="ext-result-box">${externalResult()}</div>
+          <div style="margin-top:12px;border-top:1px dashed var(--border-soft);padding-top:8px">
+            ${EXT_ACTIONS.map((a) => `<label class="checkline">
+              <input type="checkbox" data-ext-action="${a.key}" ${extActions[a.key] ? "checked" : ""}>
+              <div><div class="label">${a.label}</div><div class="hint">${a.hint}</div></div>
+            </label>`).join("")}
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:8px">
+            <button class="btn primary" id="ext-run" ${externalInfo ? "" : "disabled"}>${icon("play")}开始处理</button>
+          </div>
+          <div class="hint-box" style="margin-top:10px">处理会直接改写该文件的标签与封面。建议先「检查文件」确认是目标文件；任务进度在「任务与日志」查看。</div>
+        </div>
+      </section>`;
+  }
+
+  function scopePayload() {
+    const scope = wash().scope;
+    const lib = window.TT.state.library;
+    if (scope === "all") return { mode: "all" };
+    if (scope === "abnormal") return { mode: "abnormal" };
+    if (scope === "filter") return { mode: "filter", filter: lib.filter || "all" };
+    return { mode: "albums", album_ids: Array.from(lib.selection) };
+  }
+
+  function scopeLabel() {
+    const scope = wash().scope;
+    if (scope === "filter") return FILTER_LABELS[window.TT.state.library.filter] || "当前筛选";
+    if (scope === "selection") return `已选 ${window.TT.state.library.selection.size} 张专辑`;
+    const found = SCOPES.find((s) => s.key === scope);
+    return found ? found.label : scope;
+  }
+
+  function body() {
+    const actions = wash().actions;
+    const selectionCount = window.TT.state.library.selection.size;
+    return `
+      <div class="setting-layout">
+        <div class="settings-stack">
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">${icon("disc")}刷洗范围</div>
+              <span class="panel-sub">${esc(scopeLabel())}</span>
+            </div>
+            <div class="panel-body">
+              <div class="scope-grid">
+                ${SCOPES.map((s) => {
+                  const disabled = s.key === "selection" && selectionCount === 0;
+                  return `<button class="scope-card ${wash().scope === s.key ? "is-active" : ""}" data-scope="${s.key}" ${disabled ? "disabled style='opacity:.45;cursor:not-allowed'" : ""}>
+                    <strong>${s.label}${s.key === "selection" && selectionCount ? ` · ${selectionCount}` : ""}</strong>
+                    <span>${s.key === "filter" ? esc(FILTER_LABELS[window.TT.state.library.filter] || s.desc) : s.desc}</span>
+                  </button>`;
+                }).join("")}
+              </div>
+              <div class="hint" style="margin-top:12px">范围在「曲库预览」中筛选或勾选后回到本页即可生效；选「库外单文件」则只处理下方指定的单个文件。</div>
+            </div>
+          </section>
+
+          ${wash().scope === "external" ? externalPanel() : `
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">${icon("wash")}刷洗内容</div>
+              <span class="panel-sub">可多选，一次任务内执行</span>
+            </div>
+            <div class="panel-body" style="padding-top:4px">
+              ${ACTION_LIST.map(
+                (action) => `<label class="checkline">
+                  <input type="checkbox" data-action="${action.key}" ${actions[action.key] ? "checked" : ""}>
+                  <div><div class="label">${action.label}</div><div class="hint">${action.hint}</div></div>
+                </label>`
+              ).join("")}
+            </div>
+          </section>`}
+
+          ${paramsPanel()}
+
+          <div class="hint-box warn">
+            ${wash().scope === "external"
+              ? "会直接改写该文件的标签与封面，处理前请先用「检查文件」确认是目标文件。"
+              : "刷洗会直接改写音频文件的标签与封面。建议先用「预览」确认影响范围；首次使用可先对少量专辑试跑。"}
+          </div>
+        </div>
+
+        <aside class="side-card">
+          ${wash().scope === "external" ? "" : `
+          <section class="panel">
+            <div class="panel-head"><div class="panel-title">${icon("search")}执行预览</div></div>
+            <div class="panel-body">
+              <div id="preview-box" class="preview-box">
+                <div class="muted" style="font-size:12px">点击「生成预览」查看将处理多少条目、预计节省多少空间。</div>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:14px">
+                <button class="btn ghost" id="wash-preview" style="flex:1">生成预览</button>
+                <button class="btn primary" id="wash-run" style="flex:1" disabled>${icon("play")}开始刷洗</button>
+              </div>
+              <div class="hint" style="margin-top:10px">刷洗在后台执行，可随时关闭页面，进度会保留在「任务与日志」。</div>
+            </div>
+          </section>`}
+
+          <section class="panel" id="progress-panel" ${runningJob ? "" : "hidden"}>
+            <div class="panel-head"><div class="panel-title">${icon("tasks")}任务进度</div></div>
+            <div class="panel-body">
+              <div id="progress-body"></div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head"><div class="panel-title">${icon("image")}刷洗参数摘要</div></div>
+            <div class="panel-body" id="norm-box"><div class="muted" style="font-size:12px">读取中…</div></div>
+          </section>
+        </aside>
+      </div>`;
+  }
+
+  function renderNorm() {
+    const box = $("#norm-box");
+    if (!box || !draft) return;
+    box.innerHTML = `
+      <div class="summary-item"><span class="muted">封面目标分辨率</span><b style="font-size:13px">${Number(draft.cover.min_side) === 0 ? "最高" : `${draft.cover.min_side} px`}</b></div>
+      <div class="summary-item"><span class="muted">封面体积上限</span><b style="font-size:13px">${Number(draft.cover.max_kb) === 0 ? "不限制" : fmtBytes(draft.cover.max_kb * 1024)}</b></div>
+      <div class="summary-item"><span class="muted">封面压缩</span><b style="font-size:13px">${Number(draft.cover.min_side) === 0 ? "不压缩（音源原图）" : `≤ ${draft.cover.min_side} px`}</b></div>
+      <div class="summary-item"><span class="muted">音源顺序</span><b style="font-size:13px">${draft.sources.map((s) => (SOURCE_LABELS[s] || s).replace("音乐", "")).join(" › ")}</b></div>
+      <div class="summary-item"><span class="muted">歌词覆盖</span><b style="font-size:13px">${draft.lyrics.overwrite ? "允许覆盖" : "仅补缺失"}</b></div>
+      <div class="hint" style="margin-top:10px">以上参数只影响手动刷洗与库外单文件；自动监视沿用「刮削中心」的设置。</div>`;
+  }
+
+  function paintPreview() {
+    const box = $("#preview-box");
+    if (!box) return;
+    if (!preview) {
+      box.innerHTML = `<div class="muted" style="font-size:12px">点击「生成预览」查看将处理多少条目、预计节省多少空间。</div>`;
+      $("#wash-run").disabled = true;
+      return;
+    }
+    const samples = (preview.cover_samples || [])
+      .map(
+        (s) => `<div class="row"><span class="tag ${s.action === "compress" ? "warn" : "blue"}">${s.action === "compress" ? "压缩" : s.action === "upgrade" ? "升级" : "补全"}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.artist)} · ${esc(s.title)}</span>
+          <span class="muted">${s.cover_side ? s.cover_side + "px" : "无封面"}</span></div>`
+      )
+      .join("");
+    box.innerHTML = `
+      <div class="preview-stats">
+        <div class="preview-stat"><b>${fmtNum(preview.albums)}</b><span>张专辑</span></div>
+        <div class="preview-stat"><b>${fmtNum(preview.tracks)}</b><span>首曲目</span></div>
+        <div class="preview-stat"><b>${preview.saved_bytes_estimate ? fmtBytes(preview.saved_bytes_estimate) : "—"}</b><span>预计可释放</span></div>
+      </div>
+      <div class="muted" style="font-size:11.5px;margin-top:8px">扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目</div>
+      ${samples ? `<div class="sample-list">${samples}</div>` : ""}`;
+    $("#wash-run").disabled = preview.total_steps === 0;
+  }
+
+  function renderProgress(job) {
+    if (!job) return;
+    runningJob = job;
+    const panel = $("#progress-panel");
+    const bodyNode = $("#progress-body");
+    if (!panel || !bodyNode) return;
+    panel.hidden = false;
+
+    const statusText = job.status === "running" ? "执行中" : job.status === "success" ? "已完成" : job.status === "cancelled" ? "已取消" : "失败";
+    bodyNode.innerHTML = `
+      <div class="progress-head">
+        <span class="job-title">${esc(job.title)} <span class="tag ${job.status === "success" ? "ok" : job.status === "failed" ? "bad" : "warn"}">${statusText}</span></span>
+        <span class="muted">${job.processed} / ${job.total || "?"}</span>
+      </div>
+      <div class="progress"><i style="width:${job.percent}%"></i></div>
+      <div class="job-meta">
+        <span>成功 ${job.succeeded}</span><span>跳过 ${job.skipped}</span><span>失败 ${job.failed}</span>
+        <span>${fmtDuration(job.elapsed_seconds)}</span>
+        ${job.bytes_saved ? `<span>已节省 ${fmtBytes(job.bytes_saved)}</span>` : ""}
+      </div>
+      <div class="log-stream" id="wash-log">${(job.logs || [])
+        .slice(-40)
+        .map((log) => `<div class="${log.level === "error" ? "error" : log.level === "warn" ? "warn" : ""}"><span class="t">${log.ts}</span>${esc(log.text)}</div>`)
+        .join("")}</div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        ${job.status === "running"
+          ? `<button class="btn sm danger" id="cancel-job">停止任务</button>`
+          : `<button class="btn sm ghost" id="goto-tasks">查看任务记录</button>`}
+      </div>`;
+    const logBox = $("#wash-log");
+    if (logBox) logBox.scrollTop = logBox.scrollHeight;
+
+    const cancelBtn = $("#cancel-job");
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", async () => {
+        try {
+          await api(`/api/studio/jobs/${job.id}/cancel`, { method: "POST" });
+          toast("已请求停止任务", "warn");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    }
+    const gotoBtn = $("#goto-tasks");
+    if (gotoBtn) gotoBtn.addEventListener("click", () => window.App.go("tasks"));
+  }
+
+  function watchJob(jobId) {
+    if (pollTimer) clearInterval(pollTimer);
+    const tick = async () => {
+      try {
+        const job = await api(`/api/studio/jobs/${jobId}`);
+        renderProgress(job);
+        if (job.status !== "running") {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          toast(job.status === "success" ? job.message || "刷洗完成" : job.message || "任务结束", job.status === "success" ? "ok" : "warn");
+          window.App.refreshStatus();
+        }
+      } catch (err) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+    tick();
+    pollTimer = setInterval(tick, 1200);
+  }
+
+  async function generatePreview() {
+    const actions = wash().actions;
+    if (!Object.values(actions).some(Boolean)) return toast("请至少选择一项刷洗内容", "warn");
+    try {
+      const resp = await api("/api/studio/wash/preview", {
+        method: "POST",
+        body: { scope: scopePayload(), actions },
+      });
+      preview = resp;
+      paintPreview();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function runWash() {
+    if (!preview) return;
+    const ok = await window.TT.confirm(
+      "确认开始刷洗",
+      `范围：${scopeLabel()}\n将处理 ${preview.albums} 张专辑、${preview.tracks} 首曲目${preview.saved_bytes_estimate ? "，预计可释放 " + fmtBytes(preview.saved_bytes_estimate) : ""}。\n刷洗会直接改写音频文件，请确认已了解影响。`,
+      "开始刷洗"
+    );
+    if (!ok) return;
+    try {
+      const resp = await api("/api/studio/wash/run", {
+        method: "POST",
+        body: { scope: scopePayload(), actions: wash().actions },
+      });
+      toast("刷洗任务已启动", "ok");
+      if (resp.job) watchJob(resp.job.id);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function inspectExternal() {
+    const input = $("#ext-path");
+    const path = ((input && input.value) || externalPath || "").trim();
+    externalPath = path;
+    if (!path) return toast("请填写文件路径或直接拖入文件", "warn");
+    try {
+      externalInfo = await api("/api/studio/external/inspect", { method: "POST", body: { path } });
+      repaint();
+    } catch (err) {
+      externalInfo = null;
+      toast(err.message, "error");
+      repaint();
+    }
+  }
+
+  /* 服务端目录浏览：直接列出后端所在机器的目录，Docker 下就是容器内路径 */
+  let pickerEl = null;
+  let pickerState = { path: "", parent: null, dirs: [], files: [], error: "" };
+
+  function closePicker() {
+    if (pickerEl) pickerEl.remove();
+    pickerEl = null;
+  }
+
+  function pickerHtml() {
+    const rows = [];
+    if (pickerState.error) {
+      rows.push(`<div class="picker-empty">${esc(pickerState.error)}</div>`);
+    }
+    if (pickerState.parent || pickerState.path) {
+      rows.push(`<div class="picker-row is-dir" data-picker-go="${esc(pickerState.parent || "")}">
+        <span class="picker-name">.. 上一级</span></div>`);
+    }
+    pickerState.dirs.forEach((dir) => {
+      rows.push(`<div class="picker-row is-dir" data-picker-go="${esc(dir.path)}">
+        <span class="picker-name">${esc(dir.name)}</span><span class="muted">目录</span></div>`);
+    });
+    pickerState.files.forEach((file) => {
+      rows.push(`<div class="picker-row" data-picker-file="${esc(file.path)}">
+        <span class="picker-name">${esc(file.name)}</span><span class="muted">${fmtBytes(file.size)}</span></div>`);
+    });
+    if (!rows.length) rows.push(`<div class="picker-empty">这个目录里没有子目录或支持的音频文件</div>`);
+    return `
+      <div class="picker-head">
+        <strong>选择音频文件</strong>
+        <button class="btn sm ghost" data-picker-close>关闭</button>
+      </div>
+      <div class="picker-path" title="${esc(pickerState.path || "选择磁盘")}">${esc(pickerState.path || "选择磁盘 / 挂载点")}</div>
+      <div class="picker-list">${rows.join("")}</div>`;
+  }
+
+  function paintPicker() {
+    if (!pickerEl) return;
+    pickerEl.querySelector(".picker").innerHTML = pickerHtml();
+  }
+
+  async function pickerGo(path) {
+    pickerState.error = "";
+    try {
+      const resp = await api("/api/studio/fs/list", { method: "POST", body: { path } });
+      pickerState = {
+        path: resp.path,
+        parent: resp.parent,
+        dirs: resp.dirs || [],
+        files: resp.files || [],
+        error: "",
+      };
+    } catch (err) {
+      pickerState.error = err.message;
+      pickerState.dirs = [];
+      pickerState.files = [];
+    }
+    paintPicker();
+  }
+
+  function openPicker() {
+    closePicker();
+    const typed = (($("#ext-path") && $("#ext-path").value) || externalPath || "").trim();
+    const start = typed.replace(/[\\/][^\\/]*$/, "");
+    pickerEl = document.createElement("div");
+    pickerEl.className = "picker-overlay";
+    pickerEl.innerHTML = `<div class="picker">${pickerHtml()}</div>`;
+    pickerEl.addEventListener("click", (event) => {
+      if (event.target === pickerEl || event.target.closest("[data-picker-close]")) {
+        closePicker();
+        return;
+      }
+      const go = event.target.closest("[data-picker-go]");
+      if (go) {
+        pickerGo(go.dataset.pickerGo || "");
+        return;
+      }
+      const file = event.target.closest("[data-picker-file]");
+      if (file) {
+        externalPath = file.dataset.pickerFile;
+        closePicker();
+        repaint();
+        inspectExternal();
+      }
+    });
+    document.body.appendChild(pickerEl);
+    pickerGo(start || (start === "" ? "" : ""));
+  }
+
+  async function runExternal() {
+    if (!externalInfo || externalBusy) return;
+    const choose = Object.keys(extActions).filter((k) => extActions[k]);
+    if (!choose.length) return toast("请至少选择一项处理内容", "warn");
+    const ok = await window.TT.confirm(
+      "处理库外文件",
+      `文件：${externalInfo.filename}\n处理项：${choose.map((k) => (EXT_ACTIONS.find((a) => a.key === k) || {}).label).join("、")}\n将直接改写该文件，请确认无误。`,
+      "开始处理"
+    );
+    if (!ok) return;
+    externalBusy = true;
+    try {
+      const resp = await api("/api/studio/external/run", {
+        method: "POST",
+        body: { path: externalInfo.path, actions: extActions },
+      });
+      toast("单文件任务已启动", "ok");
+      if (resp.job) watchJob(resp.job.id);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      externalBusy = false;
+    }
+  }
+
+  function repaint() {
+    const root = $("#view");
+    root.innerHTML = body();
+    paintPreview();
+    renderNorm();
+  }
+
+  async function render(root, params) {
+    if (params && params.scope) {
+      const valid = SCOPES.some((s) => s.key === params.scope);
+      if (valid) wash().scope = params.scope;
+    }
+    // 首次进入先取设置，刷洗参数独立于刮削中心
+    if (!window.TT.state.settings) {
+      try {
+        const resp = await api("/api/studio/settings");
+        window.TT.state.settings = resp.settings;
+      } catch (err) {
+        console.warn(err);
+      }
+    }
+    draft = window.TT.state.settings ? JSON.parse(JSON.stringify(window.TT.state.settings.wash)) : null;
+    paramsDirty = false;
+    preview = null;
+    repaint();
+
+    root.addEventListener("click", async (event) => {
+      const scopeBtn = event.target.closest("[data-scope]");
+      if (scopeBtn && !scopeBtn.disabled) {
+        wash().scope = scopeBtn.dataset.scope;
+        preview = null;
+        repaint();
+        return;
+      }
+      const segBtn = event.target.closest("[data-wfield]");
+      if (segBtn) {
+        const field = segBtn.dataset.wfield;
+        const value = Number(segBtn.dataset.value);
+        setPath(draft, field, value);
+        if (field === "cover.min_side") {
+          // 压缩统一跟随目标分辨率
+          draft.cover.compress_max_side = value;
+          draft.cover.compress_oversize = value > 0;
+        }
+        markParamsDirty();
+        repaint();
+        return;
+      }
+      const up = event.target.closest("[data-wsrc-up]");
+      const down = event.target.closest("[data-wsrc-down]");
+      if (up || down) {
+        const index = Number((up || down).dataset.wsrcUp || (up || down).dataset.wsrcDown);
+        const next = up ? index - 1 : index + 1;
+        if (next < 0 || next >= draft.sources.length) return;
+        [draft.sources[index], draft.sources[next]] = [draft.sources[next], draft.sources[index]];
+        markParamsDirty();
+        repaint();
+        return;
+      }
+      if (event.target.closest("#wash-params-save")) return saveParams();
+      if (event.target.closest("#wash-preview")) return generatePreview();
+      if (event.target.closest("#wash-run")) return runWash();
+      if (event.target.closest("#ext-browse")) return openPicker();
+      if (event.target.closest("#ext-inspect")) return inspectExternal();
+      if (event.target.closest("#ext-run")) return runExternal();
+    });
+
+    root.addEventListener("change", (event) => {
+      const target = event.target;
+      if (target.dataset.extAction) {
+        extActions[target.dataset.extAction] = target.checked;
+        return;
+      }
+      if (target.dataset.action) {
+        wash().actions[target.dataset.action] = target.checked;
+        preview = null;
+        paintPreview();
+        return;
+      }
+      if (target.dataset.wtoggle) {
+        setPath(draft, target.dataset.wtoggle, target.checked);
+        markParamsDirty();
+        renderNorm();
+        return;
+      }
+      if (target.dataset.wselect) {
+        setPath(draft, target.dataset.wselect, target.value);
+        markParamsDirty();
+        renderNorm();
+      }
+    });
+
+    // 读取正在运行的任务
+    try {
+      const jobs = await api("/api/studio/jobs?limit=1");
+      const running = (jobs.running || []).find((job) => job.type === "wash");
+      if (running) watchJob(running.id);
+    } catch (err) {
+      console.warn(err);
+    }
+  }
+
+  function markParamsDirty() {
+    paramsDirty = true;
+    preview = null;
+    const hint = $("#wash-params-hint");
+    if (hint) {
+      hint.textContent = "有未保存的修改";
+      hint.style.color = "var(--warn)";
+    }
+  }
+
+  async function saveParams() {
+    try {
+      const resp = await api("/api/studio/settings", {
+        method: "POST",
+        body: { settings: { wash: draft } },
+      });
+      window.TT.state.settings = resp.settings;
+      draft = JSON.parse(JSON.stringify(resp.settings.wash));
+      paramsDirty = false;
+      toast("刷洗参数已保存", "ok");
+      repaint();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  window.Views = window.Views || {};
+  window.Views.wash = { render, watchJob };
+})();

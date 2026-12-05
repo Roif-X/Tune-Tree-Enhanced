@@ -579,14 +579,19 @@ def _zip_response(entries, zipname: str):
 # `static/.../a.js?v=N` 重写成该文件的 mtime，从根上消除这类问题（手写的 ?v= 仍然保留，
 # 只是不再依赖它）。
 _ASSET_VERSION_RE = re.compile(
-    r"(static/(?:js/[A-Za-z0-9._/-]+\.js|css/[A-Za-z0-9._-]+\.css))\?v=[0-9A-Za-z._-]+"
+    r"(static/[A-Za-z0-9._/-]+\.(?:js|css))\?v=[0-9A-Za-z._-]+"
 )
 
 
-def _index_with_fresh_asset_versions():
+def _html_with_fresh_asset_versions(rel_html: str):
+    """读取前端页面并把 ?v= 换成对应静态文件的 mtime。
+
+    旧版（static/index.html）与新版（static/studio/index.html）共用该逻辑，
+    两者引用静态资源都用 /static/... 绝对路径。
+    """
     root = current_app.root_path
     try:
-        with open(os.path.join(root, "static", "index.html"), "r", encoding="utf-8") as f:
+        with open(os.path.join(root, rel_html), "r", encoding="utf-8") as f:
             text = f.read()
     except OSError:
         return None
@@ -604,7 +609,17 @@ def _index_with_fresh_asset_versions():
 
 @api_bp.route("/")
 def index():
-    html = _index_with_fresh_asset_versions()
+    """默认进入新版音乐库元数据管理界面（Studio）。"""
+    html = _html_with_fresh_asset_versions("static/studio/index.html")
+    if html is None:
+        return send_from_directory("static/studio", "index.html")
+    return Response(html, mimetype="text/html")
+
+
+@api_bp.route("/classic")
+def classic_index():
+    """旧版界面，保留全部原有功能（艺术家视图、歌词打轴、上传下载等）。"""
+    html = _html_with_fresh_asset_versions("static/index.html")
     if html is None:
         return send_from_directory("static", "index.html")
     return Response(html, mimetype="text/html")

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from services.netease_api import NeteaseApi
 from services.qqmusic_api import QQMusicApi
 from services.kugou_api import KugouApi
+from services.apple_music_api import AppleMusicApi
 
 logger = logging.getLogger("tunetree")
 
@@ -47,7 +48,7 @@ class MetadataScraper:
     YEAR_WEIGHT = 4
 
     def __init__(self):
-        self.api_order = ["cloud", "qq", "kugou"]
+        self.api_order = ["apple", "qq", "cloud", "kugou"]
         self._kugou_rate_limited = False
 
     def _calculate_match_score(self, result: Dict, keywords: Dict) -> float:
@@ -361,12 +362,164 @@ class MetadataScraper:
         logger.warning("所有API均未找到匹配的元数据")
         return None
 
+    def scrape_with_priority(
+        self,
+        filename: str,
+        current_meta: Dict,
+        api_order: Optional[List[str]] = None,
+    ) -> Optional[Dict]:
+        """按用户配置的音源优先顺序刮削（刮削中心使用）。
+
+        与 ``scrape`` 的区别：``scrape`` 接收单个 preferred_api，命中即止；
+        这里按完整顺序逐个尝试，便于用户在设置里调整「网易云 > QQ > 酷狗」。
+        """
+        self._kugou_rate_limited = False
+        keywords = self._build_search_keywords(filename, current_meta)
+        order = [api for api in (api_order or self.api_order) if api in self.api_order]
+        for api_name in order or self.api_order:
+            try:
+                result = self._scrape_by_api(api_name, keywords)
+                if result:
+                    return result
+            except RateLimitException as exc:
+                logger.warning("%s API 触发风控，跳过: %s", api_name, exc)
+                continue
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("%s API 调用失败: %s", api_name, exc)
+                continue
+        return None
+
+    # Apple Music 需要较高的匹配置信度才采纳，否则顺延到 QQ / 网易云 / 酷狗
+    APPLE_MIN_CONFIDENCE = 12.0
+
+    @staticmethod
+    def _title_key(text: str) -> str:
+        """去掉括号内的版本说明后用于严格比对的歌名。"""
+        text = re.sub(r"[\(（\[【].*?[\)）\]】]", "", normalize_str(text or ""))
+        text = re.sub(r"\s+", " ", text).strip()
+        return text
+
+    def _apple_item_to_dict(self, item: Dict) -> Dict:
+        song_info = {
+            "songName": item.get("songName", ""),
+            "singer": item.get("singer", ""),
+            "album": item.get("album", ""),
+            "year": item.get("_year", ""),
+            "trackNumber": (
+                item.get("_track_number"),
+                item.get("_track_count"),
+            )
+            if item.get("_track_number")
+            else None,
+            "picBuffer": None,
+            "lyric": "",
+        }
+        result = self._song_info_to_dict(song_info, "apple")
+        result["_id"] = item.get("idOrMd5") or ""
+        result["_artwork"] = item.get("_artwork") or ""
+        return result
+
+    def _apple_is_confident(self, result: Dict, keywords: Dict) -> bool:
+        if (result.get("_match_score") or 0) < self.APPLE_MIN_CONFIDENCE:
+            return False
+        kw_title = self._title_key(keywords.get("title", ""))
+        res_title = self._title_key(result.get("title", ""))
+        if kw_title and res_title != kw_title:
+            return False
+        kw_artist = normalize_str(keywords.get("artist", ""))
+        if kw_artist in ("未知艺术家", "未知", "unknown", "various artists", "群星"):
+            kw_artist = ""
+        if kw_artist:
+            res_artist = normalize_str(result.get("artist", ""))
+            if not res_artist or (
+                kw_artist not in res_artist and res_artist not in kw_artist
+            ):
+                return False
+        return True
+
+    def _scrape_apple(self, keywords: Dict) -> Optional[Dict]:
+        """Apple Music 刮削：取匹配度最高的一条，置信度不足则放弃。"""
+        keyword = keywords.get("keyword", "")
+        candidates = AppleMusicApi.search_song(keyword)
+        best = None
+        for item in candidates[:10]:
+            result = self._apple_item_to_dict(item)
+            score = self._calculate_match_score(result, keywords)
+            if best is None or score > best[0]:
+                best = (score, result)
+        if best and self._apple_is_confident(best[1], keywords):
+            logger.info(
+                "Apple Music 命中（置信度 %.1f）：%s - %s",
+                best[0],
+                best[1].get("artist"),
+                best[1].get("title"),
+            )
+            return best[1]
+        if candidates:
+            logger.info("Apple Music 无高置信度匹配，顺延下一音源")
+        return None
+
+    def fetch_lyrics(
+        self,
+        filename: str,
+        current_meta: Dict,
+        api_order: Optional[List[str]] = None,
+    ) -> Optional[str]:
+        """只取歌词：Apple Music 不提供歌词，按剩余音源顺序补齐。
+
+        仅在首选音源命中但缺歌词时调用，避免整首歌重复刮削。
+        """
+        keywords = self._build_search_keywords(filename, current_meta)
+        keyword = keywords.get("keyword", "")
+        if not keyword:
+            return None
+        order = [
+            api
+            for api in (api_order or self.api_order)
+            if api in ("qq", "cloud", "kugou")
+        ]
+        for api_name in order:
+            try:
+                if api_name == "cloud":
+                    search_results = NeteaseApi.search_song(keyword)
+                elif api_name == "qq":
+                    search_results = QQMusicApi.search_song(keyword)
+                else:
+                    search_results = KugouApi.search_hash(keyword)
+                if not search_results:
+                    continue
+                # 只取前几条候选并按匹配度挑选，避免用错歌的歌词
+                best = None
+                for item in search_results[:3]:
+                    candidate = self._fetch_song_detail(api_name, item, keywords)
+                    if not candidate or not candidate.get("lyrics"):
+                        continue
+                    score = candidate.get("_match_score") or 0
+                    if best is None or score > best[0]:
+                        best = (score, candidate)
+                if best:
+                    cand = best[1]
+                    kw_title = self._title_key(keywords.get("title", ""))
+                    if kw_title and self._title_key(cand.get("title", "")) != kw_title:
+                        logger.info("%s 候选歌名不匹配，跳过歌词", api_name)
+                        continue
+                    if best[0] < 8 and not kw_title:
+                        continue
+                    logger.info("歌词由 %s 补齐（匹配度 %.1f）", api_name, best[0])
+                    return cand["lyrics"]
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("%s 补齐歌词失败: %s", api_name, exc)
+                continue
+        return None
+
     def _scrape_by_api(self, api_name: str, keywords: Dict) -> Optional[Dict]:
         """
         使用指定的 API 刮削
         """
         keyword = keywords.get("keyword", "")
         try:
+            if api_name == "apple":
+                return self._scrape_apple(keywords)
             search_results = []
             if api_name == "cloud":
                 search_results = NeteaseApi.search_song(keyword)
@@ -528,6 +681,10 @@ class MetadataScraper:
         获取单条歌曲详情（供多线程调用）
         """
         try:
+            if api_name == "apple":
+                result_dict = self._apple_item_to_dict(search_result)
+                self._calculate_match_score(result_dict, keywords)
+                return result_dict
             song_info = None
             if api_name == "cloud":
                 song_info = NeteaseApi.get_song_info(search_result["idOrMd5"])
@@ -564,6 +721,23 @@ class MetadataScraper:
         exclude_ids = keywords.get("exclude_ids", [])
         # 如果有排除列表，需要获取更多结果以便排除后仍有足够的选择
         fetch_limit = 20 if exclude_ids else 10
+
+        if api_name == "apple":
+            # 搜索结果本身已包含全部标签字段，无需再逐条取详情
+            try:
+                for item in AppleMusicApi.search_song(keyword, limit=fetch_limit):
+                    result = self._apple_item_to_dict(item)
+                    self._calculate_match_score(result, keywords)
+                    all_results.append(result)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("关键词 '%s' 通过 apple 搜索失败: %s", keyword, exc)
+            all_results.sort(
+                key=lambda x: x.get("_match_score", 0), reverse=True
+            )
+            all_results = all_results[:limit]
+            for i, r in enumerate(all_results):
+                r["_sort_index"] = i
+            return all_results
 
         try:
             if api_name == "cloud":
