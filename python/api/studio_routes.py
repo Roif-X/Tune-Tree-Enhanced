@@ -593,18 +593,45 @@ def api_studio_library_delete(library_id: int):
 # --------------------------------------------------------------------------
 # 库外单文件处理
 # --------------------------------------------------------------------------
+def _browse_root() -> Path | None:
+    """目录浏览的可视根目录。
+
+    Docker 部署时容器里能看到整个文件系统，但用户只关心挂载进来的音乐库，
+    因此默认把浏览范围限定在 /app/music。本地运行时不做限制；
+    需要自定义时可用环境变量 MUSIC_BROWSE_ROOT 覆盖。
+    """
+    raw = (os.environ.get("MUSIC_BROWSE_ROOT") or "").strip()
+    if raw:
+        try:
+            root = Path(raw).expanduser()
+            return root.resolve() if root.is_dir() else None
+        except (OSError, ValueError):
+            return None
+    default = Path("/app/music")
+    if os.name != "nt" and default.is_dir():
+        try:
+            return default.resolve()
+        except (OSError, ValueError):
+            return None
+    return None
+
+
 @studio_bp.route("/api/studio/fs/list", methods=["GET", "POST"])
 @require_auth
 def api_fs_list():
-    """服务端目录浏览：供「库外单文件」挑选文件，不依赖图形界面。
+    """服务端目录浏览：供「库外单文件」与「添加音乐库」挑选路径。
 
-    直接跑在本机时看到的是本机路径；Docker 部署时看到的是容器内路径，
-    因此调用方应按实际情况填写挂载点。只读，不带任何写操作。
+    本地运行时看到的是本机路径；Docker 部署时默认只在 /app/music 内浏览，
+    避免在容器文件系统里乱翻。只读，不带任何写操作。
     """
     from services.scan_service import AUDIO_EXTS
 
     payload = request.get_json(silent=True) or {}
     raw = (payload.get("path") or request.args.get("path") or "").strip()
+    browse_root = _browse_root()
+
+    if browse_root is not None and not raw:
+        raw = str(browse_root)
 
     # 未指定路径：Windows 列出盘符，其他系统从根目录开始
     if not raw:
@@ -622,6 +649,16 @@ def api_fs_list():
         target = target.resolve()
     except OSError as exc:
         return jsonify({"ok": False, "message": f"路径无法解析：{exc}"}), 400
+
+    clamped = False
+    if browse_root is not None:
+        try:
+            target.relative_to(browse_root)
+        except ValueError:
+            # 超出允许范围：拉回根目录并告知，而不是直接报错
+            target = browse_root
+            clamped = True
+
     if not target.exists() or not target.is_dir():
         return jsonify({"ok": False, "message": "目录不存在"}), 400
 
@@ -648,10 +685,18 @@ def api_fs_list():
     except PermissionError:
         return jsonify({"ok": False, "message": "没有权限读取该目录"}), 403
 
-    parent = str(target.parent) if target.parent != target else None
-    return jsonify(
-        {"ok": True, "path": str(target), "parent": parent, "dirs": dirs, "files": files}
-    )
+    parent = None
+    if target.parent != target:
+        if browse_root is None or target != browse_root:
+            parent = str(target.parent)
+
+    resp = {"ok": True, "path": str(target), "parent": parent, "dirs": dirs, "files": files}
+    if browse_root is not None:
+        resp["root"] = str(browse_root)
+    if clamped:
+        resp["clamped"] = True
+        resp["message"] = f"浏览范围限定在 {browse_root}，已回到该目录"
+    return jsonify(resp)
 
 
 @studio_bp.route("/api/studio/external/inspect", methods=["POST"])
