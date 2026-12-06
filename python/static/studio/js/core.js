@@ -324,6 +324,29 @@
     }
   }
 
+  // ---------------- 中央弹窗（手动刮削等需要大画布的面板） ----------------
+  let modalOnClose = null;
+  function openModal(title, sub, bodyHtml, footHtml, onClose) {
+    $("#modal-title").textContent = title || "详情";
+    $("#modal-sub").textContent = sub || "";
+    $("#modal-body").innerHTML = bodyHtml || "";
+    $("#modal-foot").innerHTML = footHtml || "";
+    $("#modal-mask").hidden = false;
+    $("#modal").hidden = false;
+    modalOnClose = onClose || null;
+  }
+  function closeModal() {
+    $("#modal-mask").hidden = true;
+    $("#modal").hidden = true;
+    $("#modal-body").innerHTML = "";
+    $("#modal-foot").innerHTML = "";
+    if (modalOnClose) {
+      const fn = modalOnClose;
+      modalOnClose = null;
+      fn();
+    }
+  }
+
   // ---------------- 登录 ----------------
   function showLogin(message) {
     $("#login").hidden = false;
@@ -358,9 +381,14 @@
     });
     $("#drawer-close").addEventListener("click", closeDrawer);
     $("#drawer-mask").addEventListener("click", closeDrawer);
+    $("#modal-close").addEventListener("click", closeModal);
+    $("#modal-mask").addEventListener("click", (event) => {
+      if (event.target === $("#modal-mask")) closeModal();
+    });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         if (!$("#confirm-mask").hidden) closeConfirm(false);
+        else if (!$("#modal").hidden) closeModal();
         else if (!$("#drawer").hidden) closeDrawer();
       }
     });
@@ -441,6 +469,8 @@
     confirm: confirmBox,
     openDrawer,
     closeDrawer,
+    openModal,
+    closeModal,
     showLogin,
     poll,
     clearTimers,
