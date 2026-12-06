@@ -375,6 +375,84 @@ def write_lyrics(path: str, lyrics_text: str) -> None:
         raise ValueError(f"Unsupported format for lyrics write: {ext}")
 
 
+def remove_cover(path: str) -> bool:
+    """删除内嵌封面，返回是否真的删掉了内容。
+
+    只动封面帧（APIC / FLAC picture / MP4 covr），标题、歌手、歌词等标签保持原样。
+    文件本来没有封面时正常返回 False，不抛异常。
+    """
+    actual_path = _find_file(path)
+    ext = Path(actual_path).suffix.lower()
+    raw = MutagenFile(actual_path)
+    if raw is None:
+        raise ValueError(f"Cannot open audio file: {path}")
+
+    if ext == ".flac":
+        if not raw.pictures:
+            return False
+        raw.clear_pictures()
+        raw.save()
+        return True
+    if ext == ".mp3":
+        from mutagen.id3 import ID3
+
+        try:
+            tags = ID3(actual_path)
+        except Exception:  # noqa: BLE001 —— 没有 ID3 标签就等同于没有封面
+            return False
+        frames = [k for k in tags if k.startswith("APIC")]
+        if not frames:
+            return False
+        for k in frames:
+            del tags[k]
+        tags.save(actual_path)
+        return True
+    if ext == ".m4a":
+        if "covr" not in raw:
+            return False
+        raw.pop("covr", None)
+        raw.save()
+        return True
+    raise ValueError(f"Unsupported format for cover remove: {ext}")
+
+
+def strip_metadata(path: str) -> None:
+    """清除文件内的全部内嵌元数据：标题/艺术家/专辑/年份/音轨号、歌词与内嵌封面。
+
+    音频本体不动，只清标签。清空后文件在曲库里会显示为「缺失标签」，需重新扫描或刷洗补回。
+    """
+    actual_path = _find_file(path)
+    ext = Path(actual_path).suffix.lower()
+    raw = MutagenFile(actual_path)
+    if raw is None:
+        raise ValueError(f"Cannot open audio file: {path}")
+
+    if ext == ".flac":
+        raw.delete()
+        raw.clear_pictures()
+        raw.save()
+        return
+    if ext == ".mp3":
+        from mutagen.id3 import ID3
+
+        try:
+            tags = ID3(actual_path)
+        except Exception:  # noqa: BLE001 —— 本来就没有标签
+            return
+        if len(tags) == 0:
+            return
+        # 直接删掉整个 ID3 标签块，比清空帧再保存更干净（文件体积也会变小）
+        tags.delete(actual_path)
+        return
+    if ext == ".m4a":
+        if len(raw.tags or {}) == 0:
+            return
+        raw.delete()
+        raw.save()
+        return
+    raise ValueError(f"Unsupported format for strip: {ext}")
+
+
 def get_lyrics(path: str) -> str | None:
     try:
         actual_path = _find_file(path)

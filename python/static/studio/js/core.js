@@ -29,6 +29,10 @@
         cover_force: false,
         tags: false,
         lyrics: true,
+        // 破坏性清理，默认关闭
+        cover_remove: false,
+        lyrics_remove: false,
+        strip_tags: false,
       },
       preview: null,
       job: null,

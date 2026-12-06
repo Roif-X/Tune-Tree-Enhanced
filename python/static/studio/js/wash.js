@@ -27,6 +27,28 @@
     { key: "lyrics", label: "补全缺失歌词", hint: "按下方音源顺序获取歌词并写入标签；是否覆盖已有歌词由「刷洗参数」控制。" },
   ];
 
+  // 破坏性操作：与同类补全互斥，勾选后对应补全自动失效；执行前需二次确认
+  const DANGER_ACTIONS = [
+    {
+      key: "cover_remove",
+      seg: "cover",
+      label: "删除封面",
+      hint: "按当前封面模式删除：内嵌模式删标签内的封面，目录模式删专辑目录里的 cover.jpg，两者都选则一起删。删除后封面统计会立刻归零。",
+    },
+    {
+      key: "lyrics_remove",
+      seg: "lyrics",
+      label: "删除歌词",
+      hint: "清空音频标签里已有的歌词（USLT / lyrics / ©lyr），只删内嵌歌词，不动文件本身。",
+    },
+    {
+      key: "strip_tags",
+      seg: "tags",
+      label: "清除全部内嵌元数据",
+      hint: "清空文件内所有内嵌标签：标题、艺术家、专辑、年份、音轨号、歌词与内嵌封面全部删除，音频本体保留。清空后需重新刮削才能补回，曲库会先显示为「缺失标签」。",
+    },
+  ];
+
   const SCOPES = [
     { key: "all", label: "全部曲库", desc: "对整库执行所选动作" },
     { key: "filter", label: "当前筛选结果", desc: "沿用曲库预览中的筛选条件" },
@@ -72,6 +94,15 @@
   function segOn(key) {
     const segs = wash().segments || (wash().segments = {});
     return segs[key] !== false;
+  }
+
+  function dangerOn(key) {
+    return !!wash().actions[key];
+  }
+
+  // 勾了「清除全部内嵌元数据」之后，其他动作都不会再有意义
+  function stripOn() {
+    return dangerOn("strip_tags");
   }
 
   function rangeBarHtml(scopeWord) {
@@ -177,6 +208,10 @@
     const active = currentCoverAction();
     const blocked = coverBlockedNow();
     const withCover = segOn("cover");
+    const strip = stripOn();
+    const coverRemove = dangerOn("cover_remove");
+    const lyricsRemove = dangerOn("lyrics_remove");
+    const coverFillOff = strip || coverRemove;
     return `<section class="panel">
       <div class="panel-head">
         <div class="panel-title">${icon("wash")}刷洗规则</div>
@@ -186,23 +221,43 @@
         ${blocked
           ? `<div class="cover-mode-alert" style="margin-bottom:10px">目录结构不规范：本次刷洗不拉取、也不写入封面，只处理封面以外的元数据。完成后可执行「曲库目录结构整理」，再按目录封面模式补封面。</div>`
           : ""}
+        <div ${strip ? 'style="opacity:.45;pointer-events:none"' : ""}>
         ${withCover ? `<div class="label" style="margin-bottom:8px">封面动作</div>
         <div class="seg cover-action-seg">
           ${COVER_ACTIONS.map(
             (a) => `<button type="button" data-cover-action="${a.key}"
-              class="${!blocked && active === a.key ? "is-active accent" : ""} ${blocked && a.key !== "none" ? "is-disabled" : ""}">${a.label}</button>`
+              class="${!blocked && active === a.key ? "is-active accent" : ""} ${(blocked || coverRemove) && a.key !== "none" ? "is-disabled" : ""}">${a.label}</button>`
           ).join("")}
         </div>
         <div class="hint" style="margin:8px 0 14px">
-          ${esc((COVER_ACTIONS.find((a) => a.key === (blocked ? "none" : active)) || {}).hint || "")}
+          ${esc(coverRemove ? "已勾选「删除封面」，本次不再补全或升级封面。" : (COVER_ACTIONS.find((a) => a.key === (blocked ? "none" : active)) || {}).hint || "")}
         </div>` : ""}
         ${OTHER_ACTIONS.filter((action) => withCover || action.key !== "cover_compress").map((action) => {
-          const disabled = blocked && action.key === "cover_compress";
+          const disabled = (blocked && action.key === "cover_compress")
+            || (coverRemove && action.key === "cover_compress")
+            || (lyricsRemove && action.key === "lyrics");
           return `<label class="checkline" ${disabled ? 'style="opacity:.45"' : ""}>
-            <input type="checkbox" data-action="${action.key}" ${wash().actions[action.key] ? "checked" : ""} ${disabled ? "disabled" : ""}>
+            <input type="checkbox" data-action="${action.key}" ${wash().actions[action.key] && !disabled ? "checked" : ""} ${disabled ? "disabled" : ""}>
             <div><div class="label">${action.label}</div><div class="hint">${action.hint}</div></div>
           </label>`;
         }).join("")}
+        </div>
+
+        <div class="danger-zone">
+          <div class="danger-head">
+            ${icon("alert")}破坏性操作
+            <span>删除后无法通过刷洗自动恢复，需重新刮削或从备份还原</span>
+          </div>
+          ${DANGER_ACTIONS.map((action) => {
+            const segOff = !segOn(action.seg);
+            // 「清空内嵌」之外的选项在它开启后全部失效；同类补全已勾选时也提示互斥
+            const disabled = segOff || (strip && action.key !== "strip_tags");
+            return `<label class="checkline danger ${disabled ? "is-disabled" : ""}">
+              <input type="checkbox" data-action="${action.key}" ${wash().actions[action.key] ? "checked" : ""} ${disabled ? "disabled" : ""}>
+              <div><div class="label">${action.label}</div><div class="hint">${esc(action.hint)}</div></div>
+            </label>`;
+          }).join("")}
+        </div>
       </div>
     </section>`;
   }
@@ -495,6 +550,9 @@
       <div class="summary-item"><span class="muted">封面压缩</span><b style="font-size:13px">${Number(draft.cover.min_side) === 0 ? "不压缩（音源原图）" : `≤ ${draft.cover.min_side} px`}</b></div>` : `<div class="summary-item"><span class="muted">封面</span><b style="font-size:13px">本次不处理</b></div>`}
       <div class="summary-item"><span class="muted">音源顺序</span><b style="font-size:13px">${draft.sources.map((s) => (SOURCE_LABELS[s] || s).replace("音乐", "")).join(" › ")}</b></div>
       <div class="summary-item"><span class="muted">歌词覆盖</span><b style="font-size:13px">${draft.lyrics.overwrite ? "允许覆盖" : "仅补缺失"}</b></div>
+      ${stripOn() ? `<div class="summary-item danger"><span class="muted">本次动作</span><b style="font-size:13px">清除全部内嵌元数据</b></div>`
+        : `${dangerOn("cover_remove") ? `<div class="summary-item danger"><span class="muted">封面</span><b style="font-size:13px">删除现有封面</b></div>` : ""}
+        ${dangerOn("lyrics_remove") ? `<div class="summary-item danger"><span class="muted">歌词</span><b style="font-size:13px">删除已有歌词</b></div>` : ""}`}
       <div class="hint" style="margin-top:10px">以上参数只影响手动刷洗与库外单文件；自动监视沿用「刮削中心」的设置。</div>`;
   }
 
@@ -509,7 +567,7 @@
     const items = preview.plan_items || [];
     const samples = (preview.plan_samples || [])
       .map(
-        (s) => `<div class="row"><span class="tag ${s.action === "compress" ? "warn" : "blue"}">${ACTION_LABEL[s.action] || s.action}</span>
+        (s) => `<div class="row"><span class="tag ${actionTagClass(s.action)}">${esc(actionLabel(s))}</span>
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.artist)} · ${esc(s.title)}</span>
           <span class="muted">${planTail(s)}</span></div>`
       )
@@ -530,7 +588,8 @@
       <div class="muted" style="font-size:11.5px;margin-top:8px">
         标签完整 ${fmtNum(preview.affected_tagged || 0)} 首 · 待补全 ${fmtNum(preview.affected_tags_incomplete != null ? preview.affected_tags_incomplete : Math.max(0, (preview.affected_tracks || 0) - (preview.affected_tagged || 0)))} 首 · 扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目
       </div>
-      <div class="muted" style="font-size:11.5px;margin-top:4px">待处理 ${fmtNum(total)} 项：封面 ${fmtNum(preview.albums)} 张专辑、标签/歌词 ${fmtNum(preview.tracks)} 首曲目</div>
+      <div class="muted" style="font-size:11.5px;margin-top:4px">待处理 ${fmtNum(total)} 项：封面 ${fmtNum(preview.albums)} 张专辑${(preview.destructive && preview.destructive.album_covers) ? `（另删 cover.jpg ${fmtNum(preview.destructive.album_covers)} 张）` : ""}、标签/歌词 ${fmtNum(preview.tracks)} 首曲目</div>
+      ${dangerSummaryHtml(preview)}
       ${samples ? `<div class="sample-list">${samples}</div>` : ""}
       ${total > sampleCount ? `<button class="btn sm ghost" id="preview-all" style="margin-top:10px;width:100%">查看全部 ${fmtNum(total)} 项</button>` : ""}`;
     const allBtn = $("#preview-all");
@@ -543,10 +602,40 @@
     upgrade: "升级",
     compress: "压缩",
     force: "强刷",
+    delete: "删封面",
     tags: "标签",
     lyrics: "歌词",
     tags_lyrics: "标签+歌词",
+    cover_remove: "删封面",
+    lyrics_remove: "删歌词",
+    cover_lyrics_remove: "删封面+歌词",
+    strip: "清空内嵌",
   };
+
+  const DANGER_ACTIONS_SET = new Set([
+    "delete", "cover_remove", "lyrics_remove", "cover_lyrics_remove", "strip",
+  ]);
+
+  function actionLabel(item) {
+    return item.label || ACTION_LABEL[item.action] || item.action;
+  }
+
+  function actionTagClass(action) {
+    if (DANGER_ACTIONS_SET.has(action)) return "danger";
+    return action === "compress" ? "warn" : "blue";
+  }
+
+  // 预览里的破坏性动作汇总：只有勾选时才出现，红字提示
+  function dangerSummaryHtml(preview) {
+    const d = (preview && preview.destructive) || {};
+    const parts = [];
+    if (d.cover) parts.push(`删内嵌封面 ${fmtNum(d.cover)} 首`);
+    if (d.album_covers) parts.push(`删目录 cover.jpg ${fmtNum(d.album_covers)} 张`);
+    if (d.lyrics) parts.push(`删歌词 ${fmtNum(d.lyrics)} 首`);
+    if (d.strip) parts.push(`清空内嵌标签 ${fmtNum(d.strip)} 首`);
+    if (!parts.length) return "";
+    return `<div class="danger-summary">${icon("alert")}本次将删除：${parts.join(" · ")}。此操作不可撤销。</div>`;
+  }
 
   // 行尾补充信息：封面显示当前边长，标签/歌词显示作用对象
   function planTail(item) {
@@ -559,7 +648,7 @@
     const rows = items
       .map(
         (s, index) => `<div class="row"><span class="muted" style="width:52px">${index + 1}</span>
-          <span class="tag ${s.action === "compress" ? "warn" : "blue"}">${ACTION_LABEL[s.action] || s.action}</span>
+          <span class="tag ${actionTagClass(s.action)}">${esc(actionLabel(s))}</span>
           <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.artist)} · ${esc(s.title)}</span>
           <span class="muted">${planTail(s)}</span></div>`
       )
@@ -730,14 +819,37 @@
     }
     if (!segOn("tags")) actions.tags = false;
     if (!segOn("lyrics")) actions.lyrics = false;
+    if (!segOn("cover")) actions.cover_remove = false;
+    if (!segOn("lyrics")) actions.lyrics_remove = false;
+    if (!segOn("tags")) actions.strip_tags = false;
     if (coverBlockedNow()) {
       ["cover_missing", "cover_upgrade", "cover_compress", "cover_force"].forEach((key) => {
         actions[key] = false;
       });
     }
+    // 与后端 normalize_actions 保持一致：危险项优先，同类补全自动失效
+    if (actions.strip_tags) {
+      ["cover_missing", "cover_upgrade", "cover_compress", "cover_force",
+        "cover_remove", "tags", "lyrics", "lyrics_remove"].forEach((key) => {
+        actions[key] = false;
+      });
+    } else {
+      if (actions.cover_remove) {
+        ["cover_missing", "cover_upgrade", "cover_compress", "cover_force"].forEach((key) => {
+          actions[key] = false;
+        });
+      }
+      if (actions.lyrics_remove) actions.lyrics = false;
+    }
     delete actions.cover_embed_all;
     return actions;
   }
+
+  const DANGER_LABELS = {
+    cover_remove: "删除封面",
+    lyrics_remove: "删除歌词",
+    strip_tags: "清除全部内嵌元数据",
+  };
 
   async function generatePreview() {
     const actions = effectiveActions();
@@ -756,10 +868,14 @@
 
   async function runWash() {
     if (!preview) return;
+    const dangers = Object.keys(DANGER_LABELS).filter((key) => effectiveActions()[key]);
+    const dangerText = dangers.length
+      ? `\n\n⚠ 本次包含破坏性操作：${dangers.map((k) => DANGER_LABELS[k]).join("、")}。\n被删除的封面 / 歌词 / 内嵌标签不会自动恢复，需要重新刮削或从备份还原。`
+      : "";
     const ok = await window.TT.confirm(
-      "确认开始刷洗",
-      `范围：${scopeLabel()}\n受影响 ${fmtNum(preview.affected_tracks)} 首单曲（${fmtNum(preview.affected_albums)} 张专辑），其中 ${fmtNum(preview.affected_tagged)} 首已含完整标签。\n刷洗会直接改写音频文件，请确认已了解影响。`,
-      "开始刷洗"
+      dangers.length ? "确认执行破坏性操作" : "确认开始刷洗",
+      `范围：${scopeLabel()}\n受影响 ${fmtNum(preview.affected_tracks)} 首单曲（${fmtNum(preview.affected_albums)} 张专辑），其中 ${fmtNum(preview.affected_tagged)} 首已含完整标签。\n刷洗会直接改写音频文件，请确认已了解影响。${dangerText}`,
+      dangers.length ? "确认删除" : "开始刷洗"
     );
     if (!ok) return;
     try {
@@ -1019,6 +1135,10 @@
           toast("目录结构不规范，本次不能拉取封面；可先做「曲库目录结构整理」", "warn");
           return;
         }
+        if (dangerOn("cover_remove") && coverActionBtn.dataset.coverAction !== "none") {
+          toast("已勾选「删除封面」，本次不会再补全或升级封面；如需补封面请先取消删除", "warn");
+          return;
+        }
         setCoverAction(coverActionBtn.dataset.coverAction);
         preview = null;
         repaint();
@@ -1052,7 +1172,13 @@
       if (target.dataset.action) {
         wash().actions[target.dataset.action] = target.checked;
         preview = null;
-        paintPreview();
+        // 破坏性选项会改变其他选项的可用状态，需要整块重绘
+        if (DANGER_ACTIONS.some((a) => a.key === target.dataset.action)) {
+          repaint();
+          paintPreview();
+        } else {
+          paintPreview();
+        }
         return;
       }
       if (target.dataset.wtoggle) {

@@ -243,6 +243,10 @@ def _validate_actions(raw: dict) -> dict:
         "cover_embed_all",
         "tags",
         "lyrics",
+        # 破坏性清理
+        "cover_remove",
+        "lyrics_remove",
+        "strip_tags",
     )
     return {key: bool((raw or {}).get(key)) for key in keys}
 

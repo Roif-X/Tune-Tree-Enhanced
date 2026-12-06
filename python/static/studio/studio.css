@@ -1176,3 +1176,39 @@ html[data-theme="light"] .selection-dock { background: rgba(255, 255, 255, .96);
 /* 手动刮削面板的候选行 */
 .manual-cand:hover { border-color: rgba(110, 231, 183, .4); }
 .selection-dock[hidden] { display: none; }
+
+/* ---------------- 刷洗 · 破坏性操作 ---------------- */
+.danger-zone {
+  margin-top: 14px;
+  padding: 12px 14px 4px;
+  border-radius: 12px;
+  border: 1px solid rgba(244, 120, 140, .32);
+  background: var(--bad-dim);
+}
+.danger-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--bad);
+  margin-bottom: 2px;
+}
+.danger-head span { font-weight: 400; font-size: 11.5px; color: var(--text-3); }
+.checkline.danger { border-bottom-color: rgba(244, 120, 140, .18); }
+.checkline.danger .label { color: var(--bad); font-weight: 600; }
+.checkline.danger input { accent-color: var(--bad); }
+.checkline.is-disabled { opacity: .45; cursor: not-allowed; }
+.tag.danger { color: var(--bad); border-color: rgba(244, 120, 140, .35); background: var(--bad-dim); }
+.danger-summary {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(244, 120, 140, .3);
+  background: var(--bad-dim);
+  color: var(--bad);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.summary-item.danger b { color: var(--bad); }

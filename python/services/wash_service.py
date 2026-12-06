@@ -5,6 +5,8 @@
 1. 封面：按规范重新抓取更高分辨率封面、压缩超大封面、补齐缺失封面；
 2. 标签：清理空白/全角字符、去除音质广告后缀、补齐缺失字段、规范音轨号；
 3. 歌词：补全缺失歌词（可选覆盖）。
+4. 破坏性清理：删除封面（按封面模式删内嵌/目录 cover.jpg）、删除歌词、
+   清除全部内嵌元数据。三者优先于同类「补全」动作，勾选后对应补全自动失效。
 
 任务通过 services.job_service 在后台线程执行，前端轮询进度；
 所有写操作都尽量「能少写就少写」——值为空或未变化时不触碰文件，
@@ -43,6 +45,8 @@ from utils.metadata import (
     get_cover_b64,
     normalize_str,
     read_metadata,
+    remove_cover,
+    strip_metadata,
     write_cover,
     write_lyrics,
     write_metadata,
@@ -624,6 +628,77 @@ def _relink_track(track_id: int, artist: str, album: str, year=None) -> None:
     )
 
 
+def normalize_actions(actions: dict) -> dict:
+    """把破坏性动作与同类补全动作互斥：危险选项一旦勾选，对应「补全」自动失效。
+
+    「清除全部内嵌元数据」最彻底：所有补全/删除动作都不再有意义，全部关掉。
+    后端也做一次，避免前端漏判或直接调接口时出现「先清空再补回」的诡异结果。
+    """
+    result = dict(actions or {})
+    if result.get("strip_tags"):
+        for key in ("cover_missing", "cover_upgrade", "cover_compress", "cover_force",
+                    "cover_remove", "tags", "lyrics", "lyrics_remove"):
+            result[key] = False
+        return result
+    if result.get("cover_remove"):
+        for key in ("cover_missing", "cover_upgrade", "cover_compress", "cover_force"):
+            result[key] = False
+    if result.get("lyrics_remove"):
+        result["lyrics"] = False
+    return result
+
+
+def _needs_destructive(track, actions: dict, settings: dict) -> dict:
+    """判断单首曲目需要哪些破坏性动作。"""
+    write_folder, write_embed = write_targets(cover_mode(settings))
+    return {
+        "strip_tags": bool(actions.get("strip_tags")),
+        "cover": bool(actions.get("cover_remove") and write_embed and track["has_cover"]),
+        "lyrics": bool(actions.get("lyrics_remove") and track["has_lyrics"]),
+    }
+
+
+def _refresh_track_stat(track_id: int, path: str) -> None:
+    """删完标签/封面后同步 size、mtime，避免曲库统计还显示删除前的体积。"""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return
+    get_db().execute(
+        "UPDATE tracks SET size=?, mtime=? WHERE id=?",
+        (stat.st_size, stat.st_mtime, track_id),
+    )
+
+
+def remove_album_cover_file(album) -> bool:
+    """删除专辑目录里的 cover.jpg，并清掉数据库记录的 cover_path。"""
+    target_dir = album_track_dir(album)
+    target = None
+    if target_dir is not None:
+        target = target_dir / ALBUM_COVER_FILENAME
+    else:
+        candidate = album_cover_path(album, get_library_root())
+        # 只删规范文件名，避免误删用户自己放的 folder.jpg / front.jpg
+        if candidate is not None and candidate.name.lower() == ALBUM_COVER_FILENAME:
+            target = candidate
+
+    removed = False
+    if target is not None:
+        try:
+            if target.is_file():
+                target.unlink()
+                removed = True
+        except OSError as exc:
+            logger.warning("删除专辑封面失败 %s: %s", album["title"], exc)
+            raise
+
+    get_db().execute(
+        "UPDATE albums SET cover_path=NULL, updated_at=? WHERE id=?",
+        (time.time(), album["id"]),
+    )
+    return removed
+
+
 def _needs_lyrics(track, actions: dict, lyric_settings: dict) -> bool:
     """歌词是否需要处理：缺失时看「自动补全」，已有歌词只看「覆盖已有歌词」。"""
     if not actions.get("lyrics"):
@@ -634,9 +709,57 @@ def _needs_lyrics(track, actions: dict, lyric_settings: dict) -> bool:
 
 
 def process_track_metadata(track, actions: dict, settings: dict) -> dict:
-    """处理单首曲目的标签 / 歌词，返回 {changed, message}。"""
+    """处理单首曲目的标签 / 歌词 / 破坏性清理，返回 {changed, message}。"""
+    actions = normalize_actions(actions)
     tag_settings = settings.get("tags", {})
     lyric_settings = settings.get("lyrics", {})
+    notes = []
+    wrote = False
+
+    # ---- 破坏性清理优先执行，执行后本曲目不再做任何补全 ----
+    if actions.get("strip_tags"):
+        try:
+            strip_metadata(track["path"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("清除内嵌元数据失败 %s: %s", track["filename"], exc)
+            return {"changed": False, "error": str(exc)}
+        update_track_metadata(
+            track["id"],
+            {
+                "title": None,
+                "artist": None,
+                "album": None,
+                "album_artist": None,
+                "year": None,
+                "track_num": None,
+                "has_cover": 0,
+                "has_lyrics": 0,
+            },
+        )
+        _refresh_track_stat(track["id"], track["path"])
+        recalc_pending(track["id"])
+        return {"changed": True, "message": "已清除全部内嵌元数据"}
+
+    del_state = _needs_destructive(track, actions, settings)
+    if del_state["cover"]:
+        try:
+            if remove_cover(track["path"]):
+                update_track_metadata(track["id"], {"has_cover": 0})
+                wrote = True
+                notes.append("删除内嵌封面")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("删除内嵌封面失败 %s: %s", track["filename"], exc)
+            return {"changed": False, "error": str(exc)}
+
+    if del_state["lyrics"]:
+        try:
+            write_lyrics(track["path"], "")
+            update_track_metadata(track["id"], {"has_lyrics": 0})
+            wrote = True
+            notes.append("删除歌词")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("删除歌词失败 %s: %s", track["filename"], exc)
+            return {"changed": False, "error": str(exc)}
 
     need_lyrics = _needs_lyrics(track, actions, lyric_settings)
     missing_core = not (track["title"] or "").strip() or not (track["artist"] or "").strip()
@@ -663,7 +786,6 @@ def process_track_metadata(track, actions: dict, settings: dict) -> dict:
     if actions.get("tags"):
         changed_fields = plan_tag_changes(track, scraped, tag_settings)
 
-    wrote = False
     if changed_fields:
         try:
             write_metadata(track["path"], changed_fields)
@@ -691,7 +813,6 @@ def process_track_metadata(track, actions: dict, settings: dict) -> dict:
         except Exception as exc:  # noqa: BLE001
             logger.warning("写入歌词失败 %s: %s", track["filename"], exc)
 
-    notes = []
     if changed_fields:
         notes.append("标签 " + "、".join(changed_fields.keys()))
     if lyrics_written:
@@ -708,6 +829,8 @@ def build_plan(scope: dict, actions: dict, settings: dict,
     library_id = _library_id_or_current(library_id)
     albums, tracks = resolve_scope(scope, library_id)
     root = get_library_root()
+    actions = normalize_actions(actions)
+    whole_albums = (scope or {}).get("mode") != "tracks"
 
     cover_targets = []
     saved_estimate = 0
@@ -744,38 +867,83 @@ def build_plan(scope: dict, actions: dict, settings: dict,
                         max(0, len(state.get("data") or b"") - max_kb * 1024)
                     )
 
+    # 删除目录封面：只在「整张专辑都在范围内」时删 cover.jpg，
+    # 单曲范围下删专辑封面会波及没勾选的曲目，不做。
+    folder_cover_albums = []
+    if actions.get("cover_remove"):
+        write_folder, _ = write_targets(cover_mode(settings))
+        if write_folder and whole_albums:
+            for album in albums:
+                target_dir = album_track_dir(album)
+                if target_dir is None:
+                    continue
+                if (target_dir / ALBUM_COVER_FILENAME).is_file():
+                    folder_cover_albums.append(album)
+
     track_targets = []
     track_plan_items = []
-    if any(actions.get(k) for k in ("tags", "lyrics")):
+    destructive_stats = {"cover": 0, "lyrics": 0, "strip": 0}
+    if any(actions.get(k) for k in
+           ("tags", "lyrics", "cover_remove", "lyrics_remove", "strip_tags")):
         for track in tracks:
+            del_state = _needs_destructive(track, actions, settings)
             need_tags = bool(actions.get("tags")) and (
                 not (track["title"] or "").strip()
                 or not (track["artist"] or "").strip()
                 or track["pending"]
             )
             need_lyrics = _needs_lyrics(track, actions, settings.get("lyrics", {}))
-            if need_tags or need_lyrics:
-                track_targets.append(track["id"])
-                if need_tags and need_lyrics:
-                    action_key = "tags_lyrics"
-                elif need_tags:
-                    action_key = "tags"
-                else:
-                    action_key = "lyrics"
-                track_plan_items.append(
-                    {
-                        "kind": "track",
-                        "action": action_key,
-                        "track_id": track["id"],
-                        "artist": track["artist"] or "未知艺术家",
-                        "title": track["title"] or track["filename"] or "未知曲目",
-                        "cover_side": 0,
-                    }
-                )
+            if not (need_tags or need_lyrics or del_state["strip_tags"]
+                    or del_state["cover"] or del_state["lyrics"]):
+                continue
+            track_targets.append(track["id"])
+
+            labels = []
+            if del_state["strip_tags"]:
+                labels.append("清空内嵌")
+                destructive_stats["strip"] += 1
+            if del_state["cover"]:
+                labels.append("删封面")
+                destructive_stats["cover"] += 1
+            if del_state["lyrics"]:
+                labels.append("删歌词")
+                destructive_stats["lyrics"] += 1
+            if need_tags:
+                labels.append("标签")
+            if need_lyrics:
+                labels.append("歌词")
+
+            if del_state["strip_tags"]:
+                action_key = "strip"
+            elif labels == ["删封面", "删歌词"]:
+                action_key = "cover_lyrics_remove"
+            elif labels == ["删封面"]:
+                action_key = "cover_remove"
+            elif labels == ["删歌词"]:
+                action_key = "lyrics_remove"
+            elif need_tags and need_lyrics:
+                action_key = "tags_lyrics"
+            elif need_tags:
+                action_key = "tags"
+            else:
+                action_key = "lyrics"
+
+            track_plan_items.append(
+                {
+                    "kind": "track",
+                    "action": action_key,
+                    "label": "+".join(labels),
+                    "track_id": track["id"],
+                    "artist": track["artist"] or "未知艺术家",
+                    "title": track["title"] or track["filename"] or "未知曲目",
+                    "cover_side": 0,
+                }
+            )
 
     # 受影响的曲目范围：封面按专辑生效，专辑内每首歌都会被写封面/重写内嵌，
     # 所以要把这些专辑的曲目一并算进来，再并上标签/歌词目标。
     cover_album_ids = {c["album_id"] for c in cover_targets}
+    cover_album_ids |= {a["id"] for a in folder_cover_albums}
     target_ids = set(track_targets)
     affected = {
         t["id"]: t
@@ -796,6 +964,17 @@ def build_plan(scope: dict, actions: dict, settings: dict,
             "cover_side": c.get("cover_side") or 0,
         }
         for c in cover_targets
+    ] + [
+        {
+            "kind": "cover",
+            "action": "delete",
+            "label": "删目录封面",
+            "album_id": a["id"],
+            "artist": a["artist_name"] or "未知艺术家",
+            "title": a["title"],
+            "cover_side": 0,
+        }
+        for a in folder_cover_albums
     ] + track_plan_items
 
     return {
@@ -810,6 +989,8 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         "saved_bytes_estimate": saved_estimate,
         "cover_mode": cover_mode(settings),
         "cover_blocked": blocked,
+        # 破坏性动作的命中数量：删内嵌封面 / 删歌词 / 清空内嵌 / 删目录 cover.jpg
+        "destructive": {**destructive_stats, "album_covers": len(folder_cover_albums)},
         "plan_samples": plan_items[:8],
         "plan_total": len(plan_items),
         # 完整清单供「查看全部」使用；只在超出上限时截断并告知
@@ -869,6 +1050,8 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
     library_id = _library_id_or_current(library_id)
     albums, tracks = resolve_scope(scope, library_id)
     root = get_library_root()
+    actions = normalize_actions(actions)
+    whole_albums = (scope or {}).get("mode") != "tracks"
 
     cover_targets = []
     blocked = cover_blocked(settings, library_id)
@@ -885,28 +1068,47 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
             if action:
                 cover_targets.append((album, action))
 
+    # 删除目录封面：只在整张专辑都在范围内时删 cover.jpg（单曲范围不波及其他曲目）
+    folder_cover_albums = []
+    if actions.get("cover_remove"):
+        write_folder, _ = write_targets(cover_mode(settings))
+        if write_folder and whole_albums:
+            for album in albums:
+                target_dir = album_track_dir(album)
+                if target_dir is None:
+                    continue
+                if (target_dir / ALBUM_COVER_FILENAME).is_file():
+                    folder_cover_albums.append(album)
+        if not write_folder:
+            job.log("封面模式不含目录封面，本次只删除内嵌封面", level="warning")
+
     track_targets = []
-    if any(actions.get(k) for k in ("tags", "lyrics")):
+    if any(actions.get(k) for k in
+           ("tags", "lyrics", "cover_remove", "lyrics_remove", "strip_tags")):
         for track in tracks:
+            del_state = _needs_destructive(track, actions, settings)
             need_tags = bool(actions.get("tags")) and (
                 not (track["title"] or "").strip()
                 or not (track["artist"] or "").strip()
                 or track["pending"]
             )
             need_lyrics = _needs_lyrics(track, actions, settings.get("lyrics", {}))
-            if need_tags or need_lyrics:
+            if (need_tags or need_lyrics or del_state["strip_tags"]
+                    or del_state["cover"] or del_state["lyrics"]):
                 track_targets.append(track)
 
-    job.set_total(len(cover_targets) + len(track_targets))
+    job.set_total(len(cover_targets) + len(folder_cover_albums) + len(track_targets))
     job.log(
         f"范围解析完成：专辑 {len(albums)} 张，曲目 {len(tracks)} 首；"
-        f"待处理封面 {len(cover_targets)} 张、曲目 {len(track_targets)} 首"
+        f"待处理封面 {len(cover_targets)} 张、删除目录封面 {len(folder_cover_albums)} 张、"
+        f"曲目 {len(track_targets)} 首"
     )
 
     # 体积对比口径：本次真正会被写入的曲目（封面按专辑生效，专辑内每首都可能被重写），
     # 不含生成的 cover.jpg，否则内嵌变大与目录新增文件会互相抵消，看不出真实变化。
     affected: dict[int, dict] = {t["id"]: t for t in track_targets}
     cover_album_ids = {album["id"] for album, _ in cover_targets}
+    cover_album_ids |= {album["id"] for album in folder_cover_albums}
     if cover_album_ids:
         for track in tracks:
             if track["album_id"] in cover_album_ids:
@@ -918,7 +1120,7 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
             f"（统计耗时 {before['seconds']} 秒）"
         )
 
-    if not cover_targets and not track_targets:
+    if not cover_targets and not folder_cover_albums and not track_targets:
         job.set_message("没有需要刷洗的内容")
         return {"message": "没有需要刷洗的内容"}
 
@@ -942,6 +1144,28 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
                 "reason": (reason or "")[:120],
             }
         )
+
+    for index, album in enumerate(folder_cover_albums, start=1):
+        if job.cancel_event.is_set():
+            break
+        try:
+            removed = remove_album_cover_file(album)
+            if removed:
+                job.bump("succeeded")
+                job.log(
+                    f"[删除封面 {index}/{len(folder_cover_albums)}] "
+                    f"{album['artist_name'] or '未知'} - {album['title']}：已删除 cover.jpg"
+                )
+            else:
+                job.bump("skipped")
+        except Exception as exc:  # noqa: BLE001
+            job.bump("failed")
+            job.log(f"删除目录封面失败：{album['title']} - {exc}", level="error")
+            for track in tracks_by_album.get(album["id"], []):
+                _remember(failed_tracks, track, f"删除目录封面失败：{exc}")
+        finally:
+            job.bump("processed")
+            commit()
 
     for index, (album, action) in enumerate(cover_targets, start=1):
         if job.cancel_event.is_set():
