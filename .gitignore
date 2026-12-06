@@ -6,6 +6,9 @@ code-copilot
 openspec
 AGENTS.md
 **/__pycache__
+.pytest_cache/
+.ruff_cache/
+*.log
 python/instance
 python/.env
 .env
