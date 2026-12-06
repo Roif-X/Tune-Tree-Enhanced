@@ -20,6 +20,45 @@ logger = logging.getLogger("tunetree")
 
 ALBUM_COVER_FILENAME = "cover.jpg"
 
+# 「标签完整」的统一判据：曲库预览、元数据概况、刷洗预览都必须用这一套，
+# 否则同一批曲目在不同页面会得到三个不同的「完整」数字。
+# 只判标题/艺术家/专辑会漏掉年份、音轨号这些整理时真正依赖的字段。
+TAG_FIELDS = (
+    ("title", "标题"),
+    ("artist", "艺术家"),
+    ("album", "专辑"),
+    ("year", "年份"),
+    ("track_num", "音轨号"),
+)
+TAG_STATE_FIELDS = (("pending", "待定"), ("scrape_failed", "刮削失败"))
+
+
+def _field(row, key):
+    try:
+        return row[key]
+    except (IndexError, KeyError):
+        return None
+
+
+def tag_gaps(row) -> list[str]:
+    """返回该曲目标签缺失的字段名（中文，用于界面提示）。空列表表示完整。"""
+    gaps = []
+    for key, label in TAG_FIELDS:
+        value = _field(row, key)
+        if key == "track_num":
+            if not value:
+                gaps.append(label)
+        elif not str(value or "").strip():
+            gaps.append(label)
+    for key, label in TAG_STATE_FIELDS:
+        if _field(row, key):
+            gaps.append(label)
+    return gaps
+
+
+def tag_complete(row) -> bool:
+    return not tag_gaps(row)
+
 _cover_cache: dict[tuple, dict] = {}
 _cache_lock = threading.Lock()
 
@@ -196,11 +235,37 @@ def _decorate_albums(rows, root: Path | None) -> list[dict]:
     return items
 
 
+def _all_track_rows(library_id: int | None) -> list:
+    sql = (
+        "SELECT id, album_id, path, filename, title, artist, album, album_artist, year,"
+        " track_num, ext, size, bitrate, sample_rate, has_cover, has_lyrics,"
+        " pending, scrape_failed FROM tracks"
+    )
+    params = []
+    if library_id is not None:
+        sql += " WHERE library_id=?"
+        params.append(library_id)
+    sql += " ORDER BY id"
+    return get_db().execute(sql, params).fetchall()
+
+
 def list_albums(library_id: int | None, filter_key: str = "all",
                 query: str = "", sort: str = "artist",
                 page: int = 1, size: int = 24) -> dict:
     root = get_library_root()
     items = _decorate_albums(_album_rows(library_id), root)
+    tracks = _all_track_rows(library_id)
+
+    # 专辑级「标签不完整」：只要专辑内有一首曲目标签有缺字段就计入，
+    # 与单曲模式、刷洗预览共用 tag_gaps()，保证两个页面能对上数。
+    gap_count_by_album: dict[int, int] = {}
+    for track in tracks:
+        if track["album_id"] and tag_gaps(track):
+            gap_count_by_album[track["album_id"]] = gap_count_by_album.get(track["album_id"], 0) + 1
+    for item in items:
+        item["tag_gap_count"] = gap_count_by_album.get(item["id"], 0)
+        if item["tag_gap_count"]:
+            item["flags"].append("incomplete_tags")
 
     # 左侧筛选栏的计数：在过滤前基于全量专辑统计
     facets = {
@@ -210,6 +275,7 @@ def list_albums(library_id: int | None, filter_key: str = "all",
         "low_res": sum(1 for i in items if "low_res" in i["flags"]),
         "oversize": sum(1 for i in items if "oversize" in i["flags"]),
         "missing_lyrics": sum(1 for i in items if "missing_lyrics" in i["flags"]),
+        "incomplete_tags": sum(1 for i in items if "incomplete_tags" in i["flags"]),
         "abnormal": sum(1 for i in items if "abnormal" in i["flags"]),
     }
 
@@ -228,16 +294,30 @@ def list_albums(library_id: int | None, filter_key: str = "all",
             return "oversize" in flags
         if filter_key == "missing_lyrics":
             return "missing_lyrics" in flags
+        if filter_key == "incomplete_tags":
+            return "incomplete_tags" in flags
         if filter_key == "abnormal":
             return "abnormal" in flags
         return True
 
     items = [item for item in items if _match(item)]
     if query:
+        # 专辑模式下也要能按曲名搜到专辑，并提示命中的曲目数
+        hits: dict[int, int] = {}
+        for track in tracks:
+            text = " ".join(
+                str(track[k] or "") for k in ("title", "artist", "album")
+            ).lower()
+            if query in text and track["album_id"]:
+                hits[track["album_id"]] = hits.get(track["album_id"], 0) + 1
+        for item in items:
+            item["query_track_hits"] = hits.get(item["id"], 0)
         items = [
             item
             for item in items
-            if query in item["title"].lower() or query in item["artist"].lower()
+            if query in item["title"].lower()
+            or query in item["artist"].lower()
+            or item.get("query_track_hits", 0) > 0
         ]
 
     sorters = {
@@ -429,6 +509,13 @@ def overview(library_id: int | None) -> dict:
     oversize = sum(1 for a in albums if "oversize" in a["flags"])
     missing_cover = sum(1 for a in albums if "missing_cover" in a["flags"])
 
+    # 标签完整度用的判据与曲库预览、刷洗预览完全一致（tag_gaps）
+    track_rows = _all_track_rows(library_id)
+    incomplete_tracks = sum(1 for t in track_rows if tag_gaps(t))
+    incomplete_albums = len(
+        {t["album_id"] for t in track_rows if t["album_id"] and tag_gaps(t)}
+    )
+
     from repository.track_repository import get_scan_meta, get_scan_status
 
     return {
@@ -443,6 +530,8 @@ def overview(library_id: int | None) -> dict:
             "bytes": row["bytes"] or 0,
             "avg_bitrate": int(row["avg_bitrate"] or 0),
             "hires": row["hires"] or 0,
+            "tags_complete": total_tracks - incomplete_tracks,
+            "tags_incomplete": incomplete_tracks,
         },
         "albums": {
             "total": len(albums),
@@ -450,6 +539,7 @@ def overview(library_id: int | None) -> dict:
             "missing_cover": missing_cover,
             "low_res": low_res,
             "oversize": oversize,
+            "incomplete_tags": incomplete_albums,
             "avg_cover_side": int(sum(cover_sides) / len(cover_sides)) if cover_sides else 0,
         },
         "artists": {
@@ -459,4 +549,123 @@ def overview(library_id: int | None) -> dict:
         "formats": formats,
         "last_scan": get_scan_meta("last_scan") or "",
         "scan": get_scan_status(),
+    }
+
+
+TRACK_FILTERS = (
+    "all",
+    "missing_cover",
+    "has_cover",
+    "missing_lyrics",
+    "incomplete_tags",
+    "abnormal",
+    "orphan",
+)
+
+
+def list_tracks(library_id: int | None, filter_key: str = "all",
+                query: str = "", sort: str = "artist",
+                page: int = 1, size: int = 50) -> dict:
+    """单曲口径的曲库列表。
+
+    专辑口径会把「没有归属专辑」的曲目（扫描时 pending / 匹配不到专辑）整批藏起来，
+    所以这里以 tracks 表为起点，任何曲目都能出现在列表里，并带 album_id 供前端跳转。
+    """
+    rows = _all_track_rows(library_id)
+
+    items = []
+    for row in rows:
+        gaps = tag_gaps(row)
+        album_id = row["album_id"]
+        items.append(
+            {
+                "id": row["id"],
+                "album_id": album_id,
+                "title": row["title"] or "",
+                "filename": row["filename"] or "",
+                "artist": row["artist"] or "未知艺术家",
+                "album": row["album"] or "未归属专辑",
+                "year": row["year"] or "",
+                "track_num": row["track_num"],
+                "ext": row["ext"] or "",
+                "size": row["size"] or 0,
+                "bitrate": row["bitrate"] or 0,
+                "sample_rate": row["sample_rate"] or 0,
+                "has_cover": bool(row["has_cover"]),
+                "has_lyrics": bool(row["has_lyrics"]),
+                "pending": bool(row["pending"]),
+                "failed": bool(row["scrape_failed"]),
+                "gaps": gaps,
+                "orphan": album_id is None,
+                "abnormal": (
+                    not (row["title"] or "").strip()
+                    or not (row["artist"] or "").strip()
+                    or not (row["album"] or "").strip()
+                    or bool(row["scrape_failed"])
+                ),
+            }
+        )
+
+    facets = {
+        "all": len(items),
+        "missing_cover": sum(1 for i in items if not i["has_cover"]),
+        "has_cover": sum(1 for i in items if i["has_cover"]),
+        "missing_lyrics": sum(1 for i in items if not i["has_lyrics"]),
+        "incomplete_tags": sum(1 for i in items if i["gaps"]),
+        "abnormal": sum(1 for i in items if i["abnormal"]),
+        "orphan": sum(1 for i in items if i["orphan"]),
+    }
+
+    filter_key = (filter_key or "all").strip()
+    if filter_key not in TRACK_FILTERS:
+        filter_key = "all"
+
+    query = (query or "").strip().lower()
+    if query:
+        items = [
+            item
+            for item in items
+            if query in item["title"].lower()
+            or query in item["artist"].lower()
+            or query in item["album"].lower()
+            or query in item["filename"].lower()
+        ]
+
+    if filter_key == "missing_cover":
+        items = [i for i in items if not i["has_cover"]]
+    elif filter_key == "has_cover":
+        items = [i for i in items if i["has_cover"]]
+    elif filter_key == "missing_lyrics":
+        items = [i for i in items if not i["has_lyrics"]]
+    elif filter_key == "incomplete_tags":
+        items = [i for i in items if i["gaps"]]
+    elif filter_key == "abnormal":
+        items = [i for i in items if i["abnormal"]]
+    elif filter_key == "orphan":
+        items = [i for i in items if i["orphan"]]
+
+    sorters = {
+        "artist": lambda i: (i["artist"].lower(), i["album"].lower(),
+                             i["track_num"] or 0, i["title"].lower()),
+        "title": lambda i: i["title"].lower(),
+        "album": lambda i: (i["album"].lower(), i["track_num"] or 0),
+        "size": lambda i: -i["size"],
+        "date": lambda i: -i["id"],
+    }
+    items.sort(key=sorters.get(sort, sorters["artist"]))
+
+    total = len(items)
+    page = max(1, int(page or 1))
+    size = max(1, min(200, int(size or 50)))
+    start = (page - 1) * size
+    pages = max(1, (total + size - 1) // size)
+
+    return {
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": pages,
+        "facets": facets,
+        "items": items[start : start + size],
+        "mode": "tracks",
     }

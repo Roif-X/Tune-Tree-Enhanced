@@ -49,6 +49,7 @@ from services.studio_queries import (
     list_abnormal_tracks,
     list_album_tracks,
     list_albums,
+    list_tracks,
     overview,
 )
 from services.wash_service import build_plan, run_wash
@@ -143,6 +144,21 @@ def api_albums():
 @require_auth
 def api_album_tracks(album_id: int):
     return jsonify(list_album_tracks(album_id))
+
+
+@studio_bp.route("/api/studio/tracks")
+@require_auth
+def api_tracks():
+    """单曲口径的曲库列表：可按筛选/搜索分页，带 album_id 供前端跳转专辑。"""
+    result = list_tracks(
+        get_current_library_id(),
+        filter_key=request.args.get("filter", "all"),
+        query=request.args.get("q", ""),
+        sort=request.args.get("sort", "artist"),
+        page=_int_arg("page", 1, 1, 100000),
+        size=_int_arg("size", 50, 1, 200),
+    )
+    return jsonify(result)
 
 
 @studio_bp.route("/api/studio/abnormal")

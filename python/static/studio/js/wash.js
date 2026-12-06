@@ -366,7 +366,7 @@
         </div>
       </div>
       <div class="muted" style="font-size:11.5px;margin-top:8px">
-        其中 ${fmtNum(preview.affected_tagged || 0)} 首含完整标签 · 扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目
+        标签完整 ${fmtNum(preview.affected_tagged || 0)} 首 · 待补全 ${fmtNum(preview.affected_tags_incomplete != null ? preview.affected_tags_incomplete : Math.max(0, (preview.affected_tracks || 0) - (preview.affected_tagged || 0)))} 首 · 扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目
       </div>
       <div class="muted" style="font-size:11.5px;margin-top:4px">待处理 ${fmtNum(total)} 项：封面 ${fmtNum(preview.albums)} 张专辑、标签/歌词 ${fmtNum(preview.tracks)} 首曲目</div>
       ${samples ? `<div class="sample-list">${samples}</div>` : ""}

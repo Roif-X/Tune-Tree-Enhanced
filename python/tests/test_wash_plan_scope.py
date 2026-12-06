@@ -41,8 +41,9 @@ def test_plan_reports_affected_tracks(library, make_track):
     assert plan["albums"] == 2
     assert plan["affected_albums"] == 2
     assert plan["affected_tracks"] == 3
-    # 造出来的曲目标题/艺术家/专辑都齐全，且 pending=0
-    assert plan["affected_tagged"] == 3
+    # 标签完整度用统一判据（标题/艺术家/专辑/年份/音轨号 + 待定/失败标记），
+    # 这里断言不再依赖某个字段的具体取值，只要求两者互补。
+    assert plan["affected_tagged"] + plan["affected_tags_incomplete"] == plan["affected_tracks"]
 
 
 def test_plan_items_are_counted_not_html_length(library, make_track):

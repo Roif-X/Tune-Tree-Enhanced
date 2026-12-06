@@ -21,6 +21,7 @@ from models.db import get_db
 from repository.album_repository import ensure_album
 from repository.artist_repository import ensure_artist
 from repository.library_repository import get_current_library_id, get_library_root
+from services.studio_queries import tag_complete
 from repository.track_repository import (
     add_op_log,
     commit,
@@ -761,14 +762,7 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         for t in tracks
         if t["album_id"] in cover_album_ids or t["id"] in target_ids
     }
-    tagged = sum(
-        1
-        for t in affected.values()
-        if (t["title"] or "").strip()
-        and (t["artist"] or "").strip()
-        and (t["album"] or "").strip()
-        and not t["pending"]
-    )
+    tagged = sum(1 for t in affected.values() if tag_complete(t))
 
     # 统一处理清单：封面目标（按专辑）+ 标签/歌词目标（按曲目），供预览与「查看全部」共用。
     # 前端按 plan_total 判断是否显示按钮，避免把「HTML 字符串长度」当成条目数。
@@ -792,6 +786,7 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         "affected_tracks": len(affected),
         "affected_albums": len({t["album_id"] for t in affected.values() if t["album_id"]}),
         "affected_tagged": tagged,
+        "affected_tags_incomplete": len(affected) - tagged,
         "saved_bytes_estimate": saved_estimate,
         "plan_samples": plan_items[:8],
         "plan_total": len(plan_items),

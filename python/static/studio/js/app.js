@@ -5,7 +5,7 @@
 
   const PAGES = {
     overview: { title: "元数据概况", sub: "曲库健康度、封面质量与歌词覆盖一屏掌握" },
-    library: { title: "曲库预览", sub: "按专辑浏览，支持缺失封面 / 低清 / 超大 / 异常筛选" },
+    library: { title: "曲库预览", sub: "专辑与单曲双口径浏览，支持封面 / 歌词 / 标签与异常筛选" },
     libraries: { title: "音乐库", sub: "多库切换与目录管理" },
     scrape: { title: "刮削中心", sub: "封面规范、音源顺序与自动监视" },
     wash: { title: "刷洗元数据", sub: "按规范批量改写标签、封面与歌词" },

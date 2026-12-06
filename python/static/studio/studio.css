@@ -574,6 +574,14 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .table .strong { color: var(--text); font-weight: 550; }
 .table-wrap { overflow: auto; }
 
+/* 单曲模式：从单曲列表跳进专辑时高亮命中的那一行 */
+.table tr.is-focus td { background: var(--accent-dim); }
+.table tr.flash td { animation: row-flash 1.1s ease-out 2; }
+@keyframes row-flash {
+  0% { background: var(--accent-dim); }
+  100% { background: transparent; }
+}
+
 /* ---------------- 表单 / 设置 ---------------- */
 .setting-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; align-items: start; }
 .settings-stack { display: flex; flex-direction: column; gap: 14px; }
