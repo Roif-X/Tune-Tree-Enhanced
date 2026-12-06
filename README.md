@@ -29,7 +29,7 @@
 ![刷洗元数据](screenshots/studio-wash.jpg)
 **曲库目录结构整理**
 
-![曲库目录结构整理](screenshots/studio-ort.jpgstudio-sort.jpg)
+![曲库目录结构整理](screenshots/studio-sort.jpg)
 
 ## 部署
 
