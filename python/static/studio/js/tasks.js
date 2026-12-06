@@ -28,26 +28,10 @@
   }
 
   function runningCard(job) {
-    const logs = (job.logs || []).slice(-8);
-    return `
-      <article class="job-card" data-job="${job.id}">
-        <div class="job-head">
-          <div>
-            <div class="job-title">${esc(job.title)} ${statusTag(job.status)}</div>
-            <div class="job-meta">
-              <span>${TYPE_LABEL[job.type] || job.type}</span>
-              <span>${job.processed} / ${job.total || "?"}</span>
-              <span>成功 ${job.succeeded}</span><span>跳过 ${job.skipped}</span><span>失败 ${job.failed}</span>
-              <span>${fmtDuration(job.elapsed_seconds)}</span>
-            </div>
-          </div>
-          <button class="btn sm danger" data-cancel="${job.id}">停止</button>
-        </div>
-        <div class="progress"><i style="width:${job.percent}%"></i></div>
-        <div class="log-stream mini">${logs
-          .map((log) => `<div class="${log.level === "error" ? "error" : log.level === "warn" ? "warn" : ""}"><span class="t">${log.ts}</span>${esc(log.text)}</div>`)
-          .join("") || `<div class="muted">等待输出…</div>`}</div>
-      </article>`;
+    // 与刷洗 / 刮削页共用同一个任务面板：结构只建一次，之后只更新数值
+    return `<article class="job-card" data-job="${job.id}">
+      <div class="job-panel" data-panel="${job.id}"></div>
+    </article>`;
   }
 
   function body() {
@@ -99,18 +83,28 @@
     const box = $("#running-box");
     if (!box) return;
     if (!cache.running.length) {
+      box.dataset.ids = "";
       box.innerHTML = `<div class="muted" style="font-size:12.5px">当前没有运行中的任务。</div>`;
       return;
     }
-    box.innerHTML = cache.running.map(runningCard).join("");
-    $$("[data-cancel]", box).forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          await api(`/api/studio/jobs/${btn.dataset.cancel}/cancel`, { method: "POST" });
-          toast("已请求停止任务", "warn");
-        } catch (err) {
-          toast(err.message, "error");
-        }
+    // 任务集合没变就只更新数值，不重建 DOM，数字才有跳动动画且刷新不闪
+    const ids = cache.running.map((job) => job.id).join(",");
+    if (box.dataset.ids !== ids) {
+      box.dataset.ids = ids;
+      box.innerHTML = cache.running.map(runningCard).join("");
+    }
+    cache.running.forEach((job) => {
+      const panel = box.querySelector(`[data-panel="${job.id}"]`);
+      window.TT.paintJobPanel(panel, job, {
+        onCancel: async (j) => {
+          try {
+            await api(`/api/studio/jobs/${j.id}/cancel`, { method: "POST" });
+            toast("已请求停止任务", "warn");
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        },
+        onTasks: () => window.App.go("tasks"),
       });
     });
   }
