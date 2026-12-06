@@ -1086,3 +1086,8 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .org-stat { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
 .org-stat b { font-size: 17px; font-variant-numeric: tabular-nums; }
 .org-stat b.warn { color: var(--warn); }
+
+/* 封面动作单选（补全缺失 / 升级低清 / 强制替换 / 不处理） */
+.cover-action-seg { display: flex; flex-wrap: wrap; width: 100%; }
+.cover-action-seg button { flex: 1 1 130px; padding: 8px 10px; font-size: 12.5px; }
+.cover-action-seg button.is-disabled { opacity: .45; cursor: not-allowed; }

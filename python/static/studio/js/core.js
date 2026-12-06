@@ -24,10 +24,9 @@
       scope: "all",
       actions: {
         cover_missing: true,
-        cover_upgrade: true,
+        cover_upgrade: false,
         cover_compress: false,
         cover_force: false,
-        cover_embed_all: false,
         tags: false,
         lyrics: true,
       },

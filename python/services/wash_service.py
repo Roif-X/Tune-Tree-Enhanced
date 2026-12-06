@@ -508,9 +508,9 @@ def process_album_cover(album, action: str, actions: dict,
         written = _write_album_cover_file(album, final_data, root)
         changed = written is not None
     if write_embed:
-        # 压缩场景的目标就是减小体积，因此连同已有内嵌封面一起重写；
-        # 升级/补齐场景默认只补写缺失的内嵌封面，避免大库批量重写过慢。
-        embed_all = bool(actions.get("cover_embed_all")) or action == "compress"
+        # 写入范围由动作本身决定：补全缺失只碰没有内嵌封面的曲目；
+        # 升级/强制替换/压缩都视为「这批封面就是要生效」，已有内嵌一并重写。
+        embed_all = action in ("upgrade", "force", "compress")
         embedded = _embed_cover(
             album["id"], final_data, mime, only_missing=not embed_all
         )

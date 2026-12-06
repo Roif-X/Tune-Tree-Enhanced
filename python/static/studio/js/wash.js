@@ -13,14 +13,18 @@
     abnormal: "异常歌曲",
   };
 
-  const ACTION_LIST = [
-    { key: "cover_missing", label: "补全缺失封面", hint: "为没有封面的专辑抓取封面，按上方「封面模式」写入内嵌标签、专辑目录或两者。" },
-    { key: "cover_upgrade", label: "升级低清封面", hint: "仅在音源能提供更高分辨率封面时替换，不会主动降级。" },
-    { key: "cover_compress", label: "压缩超大封面", hint: "把现有封面统一压到「刷洗参数」的目标分辨率与体积上限以内，不重新抓图，直接减小曲库占用。" },
+  // 封面动作是单选：补全缺失 / 升级低清 / 强制替换，三者互斥，不再单独暴露「覆盖已有内嵌」。
+  const COVER_ACTIONS = [
+    { key: "none", label: "不处理封面", hint: "只改标签与歌词，不改动任何封面。" },
+    { key: "cover_missing", label: "补全缺失封面", hint: "只为没有封面的专辑抓取；已有封面不动，已有内嵌封面也保留。" },
+    { key: "cover_upgrade", label: "升级低清封面", hint: "低于目标分辨率才换，并且只有比现有封面更清晰时才写入；已有内嵌封面一并更新。" },
+    { key: "cover_force", label: "强制替换全部封面", hint: "不比较画质，按音源结果重新写入，已有内嵌封面也被覆盖。谨慎使用，可能降级。" },
+  ];
+
+  const OTHER_ACTIONS = [
+    { key: "cover_compress", label: "压缩超大封面", hint: "把现有封面压到目标分辨率与体积上限以内，不重新抓图，可与上面的封面动作同时使用。" },
     { key: "tags", label: "规范标签写法", hint: "按下方「刷洗参数」清理空白与全角字符、去除音质广告后缀、补齐缺失字段与音轨号。" },
     { key: "lyrics", label: "补全缺失歌词", hint: "按下方音源顺序获取歌词并写入标签；是否覆盖已有歌词由「刷洗参数」控制。" },
-    { key: "cover_force", label: "强制替换全部封面", hint: "忽略现有封面画质，按音源结果重新写入。谨慎使用，可能降级。" },
-    { key: "cover_embed_all", label: "覆盖已有内嵌封面", hint: "只在内嵌 / 同时模式下有效：连已有内嵌封面的曲目一起重写；不勾时只补写缺失的内嵌封面。目录封面模式无此项。" },
   ];
 
   const SCOPES = [
@@ -118,6 +122,55 @@
         ${coverBlockedNow()
           ? `<div class="cover-mode-alert">目录结构不规范，本次刷洗不拉取、也不写入封面，只处理封面以外的元数据。完成后可执行「曲库目录结构整理」，再按目录封面模式补封面。</div>`
           : ""}
+      </div>
+    </section>`;
+  }
+
+  function currentCoverAction() {
+    const actions = wash().actions;
+    if (actions.cover_force) return "cover_force";
+    if (actions.cover_upgrade) return "cover_upgrade";
+    if (actions.cover_missing) return "cover_missing";
+    return "none";
+  }
+
+  function setCoverAction(key) {
+    const actions = wash().actions;
+    actions.cover_missing = key === "cover_missing";
+    actions.cover_upgrade = key === "cover_upgrade";
+    actions.cover_force = key === "cover_force";
+    delete actions.cover_embed_all;
+  }
+
+  function coverActionsPanel() {
+    const active = currentCoverAction();
+    const blocked = coverBlockedNow();
+    return `<section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">${icon("wash")}刷洗内容</div>
+        <span class="panel-sub">封面动作为单选，其余可多选</span>
+      </div>
+      <div class="panel-body" style="padding-top:4px">
+        ${blocked
+          ? `<div class="cover-mode-alert" style="margin-bottom:10px">目录结构不规范：本次刷洗不拉取、也不写入封面，只处理封面以外的元数据。完成后可执行「曲库目录结构整理」，再按目录封面模式补封面。</div>`
+          : ""}
+        <div class="label" style="margin-bottom:8px">封面动作</div>
+        <div class="seg cover-action-seg">
+          ${COVER_ACTIONS.map(
+            (a) => `<button type="button" data-cover-action="${a.key}"
+              class="${!blocked && active === a.key ? "is-active accent" : ""} ${blocked && a.key !== "none" ? "is-disabled" : ""}">${a.label}</button>`
+          ).join("")}
+        </div>
+        <div class="hint" style="margin:8px 0 14px">
+          ${esc((COVER_ACTIONS.find((a) => a.key === (blocked ? "none" : active)) || {}).hint || "")}
+        </div>
+        ${OTHER_ACTIONS.map((action) => {
+          const disabled = blocked && action.key === "cover_compress";
+          return `<label class="checkline" ${disabled ? 'style="opacity:.45"' : ""}>
+            <input type="checkbox" data-action="${action.key}" ${wash().actions[action.key] ? "checked" : ""} ${disabled ? "disabled" : ""}>
+            <div><div class="label">${action.label}</div><div class="hint">${action.hint}</div></div>
+          </label>`;
+        }).join("")}
       </div>
     </section>`;
   }
@@ -280,7 +333,6 @@
   }
 
   function body() {
-    const actions = wash().actions;
     const selectionCount = window.TT.state.library.selection.size;
     return `
       <div class="setting-layout">
@@ -305,28 +357,7 @@
             </div>
           </section>
 
-          ${wash().scope === "external" ? externalPanel() : `
-          <section class="panel">
-            <div class="panel-head">
-              <div class="panel-title">${icon("wash")}刷洗内容</div>
-              <span class="panel-sub">可多选，一次任务内执行</span>
-            </div>
-            <div class="panel-body" style="padding-top:4px">
-              ${coverBlockedNow()
-                ? `<div class="cover-mode-alert" style="margin-bottom:10px">目录结构不规范：本次刷洗不拉取、也不写入封面，只处理封面以外的元数据。完成后可执行「曲库目录结构整理」，再按目录封面模式补封面。</div>`
-                : ""}
-              ${ACTION_LIST.map((action) => {
-                const isCover = action.key.startsWith("cover");
-                const disabled =
-                  (coverBlockedNow() && isCover) ||
-                  (action.key === "cover_embed_all" && (draft.cover.cover_mode || "embed") === "folder");
-                return `<label class="checkline" ${disabled ? 'style="opacity:.45"' : ""}>
-                  <input type="checkbox" data-action="${action.key}" ${actions[action.key] ? "checked" : ""} ${disabled ? "disabled" : ""}>
-                  <div><div class="label">${action.label}</div><div class="hint">${action.hint}</div></div>
-                </label>`;
-              }).join("")}
-            </div>
-          </section>`}
+          ${wash().scope === "external" ? externalPanel() : coverActionsPanel()}
 
           ${paramsPanel()}
 
@@ -512,12 +543,11 @@
   function effectiveActions() {
     const actions = { ...wash().actions };
     if (coverBlockedNow()) {
-      ["cover_missing", "cover_upgrade", "cover_compress", "cover_force", "cover_embed_all"].forEach(
-        (key) => {
-          actions[key] = false;
-        }
-      );
+      ["cover_missing", "cover_upgrade", "cover_compress", "cover_force"].forEach((key) => {
+        actions[key] = false;
+      });
     }
+    delete actions.cover_embed_all;
     return actions;
   }
 
@@ -776,6 +806,17 @@
           repaint();
           return refreshStructure(true);
         }
+        repaint();
+        return;
+      }
+      const coverActionBtn = event.target.closest("[data-cover-action]");
+      if (coverActionBtn) {
+        if (coverBlockedNow() && coverActionBtn.dataset.coverAction !== "none") {
+          toast("目录结构不规范，本次不能拉取封面；可先做「曲库目录结构整理」", "warn");
+          return;
+        }
+        setCoverAction(coverActionBtn.dataset.coverAction);
+        preview = null;
         repaint();
         return;
       }
