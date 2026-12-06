@@ -14,6 +14,7 @@
 import logging
 import os
 import re
+import time
 import unicodedata
 from pathlib import Path
 
@@ -806,6 +807,47 @@ def build_plan(scope: dict, actions: dict, settings: dict,
     }
 
 
+def measure_tracks_bytes(tracks: list) -> dict:
+    """统计一批曲目文件的真实体积：只做 stat，不读文件内容。
+
+    不能直接 SUM(tracks.size) —— 写内嵌封面会改变文件大小，
+    而 size 列要等下次扫描才刷新，任务结束时的库值仍可能是旧的。
+    入参可能是 sqlite3.Row 或 dict，统一按 key 取值。
+    """
+    started = time.monotonic()
+    total = 0
+    measured = 0
+    missing = 0
+    for track in tracks or []:
+        try:
+            path = track["path"]
+        except (KeyError, IndexError, TypeError):
+            path = ""
+        if not path:
+            missing += 1
+            continue
+        try:
+            total += os.path.getsize(path)
+            measured += 1
+        except OSError:
+            missing += 1
+    return {
+        "bytes": total,
+        "files": measured,
+        "missing": missing,
+        "seconds": round(time.monotonic() - started, 2),
+    }
+
+
+def fmt_bytes(size: int) -> str:
+    value = float(size or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(value) < 1024 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
 def run_wash(job, scope: dict, actions: dict, settings: dict,
              library_id: int | None = None) -> dict:
     """刷洗任务主体（在后台线程 + 应用上下文中执行）。"""
@@ -845,6 +887,22 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
         f"范围解析完成：专辑 {len(albums)} 张，曲目 {len(tracks)} 首；"
         f"待处理封面 {len(cover_targets)} 张、曲目 {len(track_targets)} 首"
     )
+
+    # 体积对比口径：本次真正会被写入的曲目（封面按专辑生效，专辑内每首都可能被重写），
+    # 不含生成的 cover.jpg，否则内嵌变大与目录新增文件会互相抵消，看不出真实变化。
+    affected: dict[int, dict] = {t["id"]: t for t in track_targets}
+    cover_album_ids = {album["id"] for album, _ in cover_targets}
+    if cover_album_ids:
+        for track in tracks:
+            if track["album_id"] in cover_album_ids:
+                affected.setdefault(track["id"], track)
+    before = measure_tracks_bytes(list(affected.values()))
+    if before["files"]:
+        job.log(
+            f"体积基线：{before['files']} 首共 {fmt_bytes(before['bytes'])}"
+            f"（统计耗时 {before['seconds']} 秒）"
+        )
+
     if not cover_targets and not track_targets:
         job.set_message("没有需要刷洗的内容")
         return {"message": "没有需要刷洗的内容"}
@@ -895,8 +953,36 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
     summary = (
         f"刷洗完成：成功 {job.succeeded}，跳过 {job.skipped}，失败 {job.failed}"
     )
-    if job.bytes_saved:
-        summary += f"，节省约 {round(job.bytes_saved / 1024 / 1024, 1)} MB"
+
+    # 结束后重新量一次真实体积（按 id 回查最新路径，防止中途改名/移动）
+    delta = 0
+    after = {"bytes": 0, "files": 0, "missing": 0, "seconds": 0.0}
+    if affected:
+        try:
+            fresh = get_tracks_by_ids(list(affected.keys()))
+            after = measure_tracks_bytes(fresh)
+            delta = after["bytes"] - before["bytes"]
+            with job._lock:  # noqa: SLF001 —— 与 job.log 相同的内部锁
+                job.detail["bytes_before"] = before["bytes"]
+                job.detail["bytes_after"] = after["bytes"]
+                job.detail["bytes_delta"] = delta
+                job.detail["bytes_files"] = after["files"] or before["files"]
+                job.detail["bytes_measure_seconds"] = round(
+                    before["seconds"] + after["seconds"], 2
+                )
+            if delta > 0:
+                summary += f"，体积 {fmt_bytes(before['bytes'])} → {fmt_bytes(after['bytes'])}（增加 {fmt_bytes(delta)}）"
+            elif delta < 0:
+                summary += f"，体积 {fmt_bytes(before['bytes'])} → {fmt_bytes(after['bytes'])}（减少 {fmt_bytes(-delta)}）"
+            else:
+                summary += f"，体积 {fmt_bytes(after['bytes'])} 无变化"
+            job.log(
+                f"体积对比：{fmt_bytes(before['bytes'])} → {fmt_bytes(after['bytes'])}，"
+                f"差 {fmt_bytes(abs(delta))}，统计耗时 {job.detail['bytes_measure_seconds']} 秒"
+            )
+        except Exception:  # noqa: BLE001 —— 体积对比失败不影响任务结果
+            logger.debug("体积对比失败", exc_info=True)
+
     if job.cancel_event.is_set():
         summary = "任务已取消：" + summary
     job.set_message(summary)
@@ -915,4 +1001,10 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
         with job._lock:  # noqa: SLF001 —— 与 job.log 相同的内部锁
             job.detail["cover_skipped"] = blocked
             job.detail["suggest_organize"] = True
-    return {"message": summary, "cover_blocked": blocked}
+    # run_job 会用返回值整体替换 job.detail，所以体积对比要带回去
+    detail = {"message": summary, "cover_blocked": blocked}
+    for key in ("bytes_before", "bytes_after", "bytes_delta", "bytes_files",
+                "bytes_measure_seconds", "cover_skipped", "suggest_organize"):
+        if key in job.detail:
+            detail[key] = job.detail[key]
+    return detail

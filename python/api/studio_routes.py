@@ -804,3 +804,12 @@ def api_organize_run():
     job_service.run_job(job, lambda job_obj: organize_structure(library_id, job_obj))
     job_service.cleanup_finished()
     return jsonify({"ok": True, "job": job.snapshot()})
+
+
+@studio_bp.route("/api/version", methods=["GET"])
+@require_auth
+def api_version():
+    """版本号与构建时间：徽标展示用，镜像里是构建期注入的常量。"""
+    from services.version_service import version_info
+
+    return jsonify({"ok": True, **version_info()})

@@ -5,6 +5,13 @@ RUN apt-get update && apt-get install -y \
   supervisor  \
   && rm -rf /var/lib/apt/lists/*
 
+# 版本号与构建时间：由 GitHub Actions 在打 v* tag 时注入，运行时只读
+# 容器内没有 .git，所以只能在构建期烘焙进来
+ARG APP_VERSION=""
+ARG BUILD_TIME=""
+ENV APP_VERSION=${APP_VERSION}
+ENV BUILD_TIME=${BUILD_TIME}
+
 # 设置时区
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime

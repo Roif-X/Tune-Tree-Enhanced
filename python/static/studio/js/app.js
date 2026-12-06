@@ -197,11 +197,27 @@
     $("#login").hidden = true;
     $("#app").hidden = false;
     bindShellOnce();
+    loadVersion();
     const page = (location.hash || "").replace(/^#\/?/, "") || "overview";
     await go(page);
     if (statusTimer) clearInterval(statusTimer);
     statusTimer = setInterval(refreshStatus, 5000);
     refreshStatus();
+  }
+
+  // 左上角版本徽标：镜像里是构建期注入的 tag，本地源码是 vX.Y.Z-dev
+  async function loadVersion() {
+    const badge = $("#ver-badge");
+    if (!badge) return;
+    try {
+      const info = await api("/api/version");
+      if (!info || !info.version) return;
+      badge.textContent = info.version;
+      badge.title = `构建时间 ${info.build_time || "未知"}`;
+      badge.hidden = false;
+    } catch (err) {
+      badge.hidden = true;
+    }
   }
 
   let shellBound = false;

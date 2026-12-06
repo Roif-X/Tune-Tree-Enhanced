@@ -55,7 +55,7 @@
           <div class="panel-body flush">
             <div class="table-wrap">
               <table class="table" id="history-table">
-                <thead><tr><th style="width:132px">开始时间</th><th>任务</th><th style="width:96px">状态</th><th style="width:150px">结果</th><th style="width:96px">耗时</th><th style="width:96px">节省空间</th></tr></thead>
+                <thead><tr><th style="width:132px">开始时间</th><th>任务</th><th style="width:96px">状态</th><th style="width:150px">结果</th><th style="width:96px">耗时</th><th style="width:132px">体积变化</th></tr></thead>
                 <tbody><tr><td colspan="6"><div class="muted" style="font-size:12.5px;padding:10px">读取中…</div></td></tr></tbody>
               </table>
             </div>
@@ -109,6 +109,15 @@
     });
   }
 
+  // 历史表格里的体积列只放差值，完整「A → B」放在 title 里
+  function bytesDeltaCell(detail) {
+    const d = detail || {};
+    if (d.bytes_after == null || d.bytes_before == null) return "—";
+    const delta = Number(d.bytes_delta) || 0;
+    if (!delta) return "无变化";
+    return `${delta > 0 ? "+" : "−"}${fmtBytes(Math.abs(delta))}`;
+  }
+
   function paintHistory() {
     const tbody = $("#history-table tbody");
     if (!tbody) return;
@@ -124,7 +133,7 @@
           <td>${statusTag(row.status)}</td>
           <td class="num">成功 ${fmtNum(row.succeeded)} · 跳过 ${fmtNum(row.skipped)} · 失败 ${fmtNum(row.failed)}</td>
           <td class="num">${row.finished_at ? fmtDuration(row.finished_at - row.created_at) : "—"}</td>
-          <td class="num">${row.bytes_saved ? fmtBytes(row.bytes_saved) : "—"}</td>
+          <td class="num" title="${esc(window.TT.bytesDeltaText(row.detail))}">${bytesDeltaCell(row.detail)}</td>
         </tr>`
       )
       .join("");
@@ -178,8 +187,9 @@
           <div class="preview-stat"><b>${job.processed}</b><span>已处理 / 共 ${job.total || "?"}</span></div>
           <div class="preview-stat"><b>${job.succeeded}</b><span>成功</span></div>
           <div class="preview-stat"><b>${job.failed}</b><span>失败</span></div>
-          <div class="preview-stat"><b>${job.bytes_saved ? fmtBytes(job.bytes_saved) : "—"}</b><span>节省空间</span></div>
+          <div class="preview-stat"><b>${bytesDeltaCell(job.detail)}</b><span>体积变化</span></div>
         </div>
+        <div class="muted" style="font-size:12px;margin:-4px 0 10px">${esc(window.TT.bytesDeltaText(job.detail) || "该任务未记录体积对比")}</div>
         <div class="hint-box" style="margin:12px 0">${esc(job.message || "")}</div>
         <div class="log-stream">${(job.logs || [])
           .map((log) => `<div class="${log.level === "error" ? "error" : log.level === "warn" ? "warn" : ""}"><span class="t">${log.ts}</span>${esc(log.text)}</div>`)

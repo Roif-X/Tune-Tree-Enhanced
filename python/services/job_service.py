@@ -236,7 +236,7 @@ def list_history(limit: int = 50, job_type: str | None = None,
     db = get_db_background()
     sql = (
         "SELECT id, job_id, job_type, title, status, total, processed, succeeded,"
-        " failed, skipped, bytes_saved, message, created_at, finished_at"
+        " failed, skipped, bytes_saved, message, detail, created_at, finished_at"
         " FROM job_runs"
     )
     clauses, params = [], []
@@ -251,7 +251,19 @@ def list_history(limit: int = 50, job_type: str | None = None,
     sql += " ORDER BY created_at DESC LIMIT ?"
     params.append(int(limit))
     rows = db.execute(sql, params).fetchall()
-    return [dict(row) for row in rows]
+    items = []
+    for row in rows:
+        item = dict(row)
+        raw = item.get("detail")
+        if isinstance(raw, str) and raw:
+            try:
+                item["detail"] = json.loads(raw)
+            except ValueError:
+                item["detail"] = {}
+        else:
+            item["detail"] = raw or {}
+        items.append(item)
+    return items
 
 
 def mark_stale_jobs() -> None:

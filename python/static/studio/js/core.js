@@ -164,6 +164,18 @@
     requestAnimationFrame(step);
   }
 
+  // 任务体积对比：任务结束前后各量一次范围内曲目文件体积，
+  // 不看 bytes_saved（那只是封面压缩省下的字节，不能代表整体变化）。
+  function bytesDeltaText(detail) {
+    const d = detail || {};
+    if (d.bytes_after == null || d.bytes_before == null) return "";
+    const delta = Number(d.bytes_delta) || 0;
+    const before = fmtBytes(d.bytes_before);
+    const after = fmtBytes(d.bytes_after);
+    if (!delta) return `体积 ${before} → ${after}（无变化）`;
+    return `体积 ${before} → ${after}（${delta > 0 ? "增加" : "减少"} ${fmtBytes(Math.abs(delta))}）`;
+  }
+
   // ---------------- 统一任务状态 ----------------
   function jobStatsHtml(job) {
     const j = job || {};
@@ -219,7 +231,7 @@
     q("count").textContent = `${job.processed || 0} / ${job.total || "?"}`;
     q("bar").style.width = `${Math.max(0, Math.min(100, job.percent || 0))}%`;
     q("elapsed").textContent = fmtDuration(job.elapsed_seconds || 0);
-    q("bytes").textContent = job.bytes_saved ? `已节省 ${fmtBytes(job.bytes_saved)}` : "";
+    q("bytes").textContent = bytesDeltaText(job.detail);
     updateJobStats(box, job);
 
     const logHtml = (job.logs || [])
@@ -420,6 +432,7 @@
     jobStatsHtml,
     updateJobStats,
     paintJobPanel,
+    bytesDeltaText,
     toast,
     confirm: confirmBox,
     openDrawer,

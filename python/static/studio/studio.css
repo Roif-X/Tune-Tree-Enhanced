@@ -184,6 +184,20 @@ html[data-theme="light"] .rail { background: var(--bg-soft); }
 .rail-brand svg { width: 32px; height: 32px; color: var(--accent); }
 .rail-brand strong { display: block; font-size: 13px; letter-spacing: 0.14em; }
 .rail-brand span { display: block; font-size: 11px; color: var(--text-3); letter-spacing: 0.08em; }
+.rail-brand .ver-badge {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.12));
+  border-radius: 999px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+  background: rgba(127, 127, 127, 0.08);
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+.rail-brand .ver-badge[hidden] { display: none; }
 
 .rail-nav { display: flex; flex-direction: column; gap: 4px; }
 .rail-item {
