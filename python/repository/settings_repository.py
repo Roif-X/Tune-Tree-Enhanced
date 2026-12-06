@@ -21,6 +21,9 @@ SETTINGS_KEY = "studio"
 #   min_side     封面首选边长（像素）：优先按该分辨率取图，音源没有该档位时向下顺延；0 表示取音源可拉取的最高分辨率
 #   max_kb       封面体积上限（KB），0 表示不限制
 #   require_square 仅接受接近正方形的封面（宽高比 0.9 ~ 1.1）
+#   cover_mode   封面落盘方式：embed=只写内嵌标签，folder=只写专辑目录 cover.jpg，
+#                both=两者都写。默认 embed：多首单曲挤在同一目录时，
+#                目录封面会被互相覆盖，内嵌才是唯一可靠的位置。
 STUDIO_DEFAULTS = {
     "cover": {
         "min_side": 1000,
@@ -30,8 +33,7 @@ STUDIO_DEFAULTS = {
         "compress_oversize": True,
         "compress_max_side": 1500,
         "jpeg_quality": 92,
-        "embed_missing": True,
-        "sync_folder_cover": True,
+        "cover_mode": "embed",
     },
     "lyrics": {
         "fill_missing": True,
@@ -55,8 +57,7 @@ STUDIO_DEFAULTS = {
             "compress_oversize": True,
             "compress_max_side": 1500,
             "jpeg_quality": 92,
-            "embed_missing": True,
-            "sync_folder_cover": True,
+            "cover_mode": "embed",
         },
         "lyrics": {"fill_missing": True, "overwrite": False},
         "tags": {
@@ -80,6 +81,15 @@ STUDIO_DEFAULTS = {
 
 # 允许的音源标识（顺序即默认优先级：Apple Music 首选）
 VALID_SOURCES = ("apple", "qq", "cloud", "kugou")
+
+# 封面落盘方式（唯一来源，刮削与刷洗共用同一套语义）
+COVER_MODES = ("embed", "folder", "both")
+COVER_MODE_DEFAULT = "embed"
+
+
+def _sanitize_cover_mode(value) -> str:
+    mode = str(value or "").strip().lower()
+    return mode if mode in COVER_MODES else COVER_MODE_DEFAULT
 
 
 def deep_merge(base: dict, patch: dict) -> dict:
@@ -137,12 +147,15 @@ def _sanitize_settings(raw: dict) -> dict:
         cover["max_kb"] = 0
     cover["jpeg_quality"] = _clamp_int(cover.get("jpeg_quality"), 60, 100, 92)
     cover.pop("replace_when_better", None)
+    # 旧的「同步生成目录封面 / 补齐缺失内嵌封面」两个开关合并为 cover_mode；
+    # 老配置里这两个字段一律丢弃，避免两套语义同时生效。
+    cover.pop("sync_folder_cover", None)
+    cover.pop("embed_missing", None)
+    cover["cover_mode"] = _sanitize_cover_mode(cover.get("cover_mode"))
     for flag in (
         "require_square",
         "overwrite_clearer",
         "compress_oversize",
-        "embed_missing",
-        "sync_folder_cover",
     ):
         cover[flag] = bool(cover.get(flag))
 
@@ -184,11 +197,12 @@ def _sanitize_settings(raw: dict) -> dict:
     if wash_cover["min_side"] <= 0:
         wash_cover["max_kb"] = 0
     wash_cover["jpeg_quality"] = _clamp_int(wash_cover.get("jpeg_quality"), 60, 100, 92)
+    wash_cover.pop("sync_folder_cover", None)
+    wash_cover.pop("embed_missing", None)
+    wash_cover["cover_mode"] = _sanitize_cover_mode(wash_cover.get("cover_mode"))
     for flag in (
         "require_square",
         "compress_oversize",
-        "embed_missing",
-        "sync_folder_cover",
     ):
         wash_cover[flag] = bool(wash_cover.get(flag))
     wash["cover"] = wash_cover

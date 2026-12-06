@@ -14,13 +14,13 @@
   };
 
   const ACTION_LIST = [
-    { key: "cover_missing", label: "补全缺失封面", hint: "为没有封面文件的专辑抓取封面，并写入专辑目录与缺失的内嵌标签。" },
+    { key: "cover_missing", label: "补全缺失封面", hint: "为没有封面的专辑抓取封面，按上方「封面模式」写入内嵌标签、专辑目录或两者。" },
     { key: "cover_upgrade", label: "升级低清封面", hint: "仅在音源能提供更高分辨率封面时替换，不会主动降级。" },
     { key: "cover_compress", label: "压缩超大封面", hint: "把现有封面统一压到「刷洗参数」的目标分辨率与体积上限以内，不重新抓图，直接减小曲库占用。" },
     { key: "tags", label: "规范标签写法", hint: "按下方「刷洗参数」清理空白与全角字符、去除音质广告后缀、补齐缺失字段与音轨号。" },
     { key: "lyrics", label: "补全缺失歌词", hint: "按下方音源顺序获取歌词并写入标签；是否覆盖已有歌词由「刷洗参数」控制。" },
     { key: "cover_force", label: "强制替换全部封面", hint: "忽略现有封面画质，按音源结果重新写入。谨慎使用，可能降级。" },
-    { key: "cover_embed_all", label: "同时重写内嵌封面", hint: "把新封面写入每首曲目的内嵌标签，效果最完整，耗时与磁盘写入也最大。" },
+    { key: "cover_embed_all", label: "覆盖已有内嵌封面", hint: "只在内嵌 / 同时模式下有效：连已有内嵌封面的曲目一起重写；不勾时只补写缺失的内嵌封面。目录封面模式无此项。" },
   ];
 
   const SCOPES = [
@@ -48,6 +48,8 @@
   let pollTimer = null;
   let draft = null;
   let paramsDirty = false;
+  let structure = null;
+  let structureChecking = false;
 
   const SOURCE_LABELS = { apple: "Apple Music", qq: "QQ音乐", cloud: "网易云音乐", kugou: "酷狗音乐" };
 
@@ -85,6 +87,41 @@
     node[keys[keys.length - 1]] = value;
   }
 
+  function coverModeBlock() {
+    if (!draft) return "";
+    return window.TT.coverModeSeg(draft.cover.cover_mode || "embed", structure, structureChecking, {label: false});
+  }
+
+  function coverBlockedNow() {
+    return (draft.cover.cover_mode || "embed") === "folder" && structure && structure.ok === false;
+  }
+
+  async function refreshStructure(force) {
+    structureChecking = true;
+    try {
+      structure = await window.TT.coverStructure(force);
+    } catch (err) {
+      structure = null;
+    }
+    structureChecking = false;
+    repaint();
+  }
+
+  function coverModePanel() {
+    return `<section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">${icon("image")}封面模式</div>
+        <span class="panel-sub">新封面写到哪里，刷洗全流程生效</span>
+      </div>
+      <div class="panel-body" style="padding-top:2px">
+        ${coverModeBlock()}
+        ${coverBlockedNow()
+          ? `<div class="cover-mode-alert">目录结构不规范，本次刷洗不拉取、也不写入封面，只处理封面以外的元数据。完成后可执行「曲库目录结构整理」，再按目录封面模式补封面。</div>`
+          : ""}
+      </div>
+    </section>`;
+  }
+
   function paramsPanel() {
     if (!draft) return "";
     const wc = draft.cover;
@@ -117,10 +154,6 @@
           </div>
           ${wrow("只接受接近正方形的封面", "宽高比在 0.9～1.1 之间才写入，避免拉伸或留白。",
             wswitch("cover.require_square", wc.require_square))}
-          ${wrow("同步生成专辑目录封面", "在专辑目录写入 cover.jpg，便于其他播放器识别。内嵌标签始终优先。",
-            wswitch("cover.sync_folder_cover", wc.sync_folder_cover))}
-          ${wrow("补齐缺失的内嵌封面", "为没有内嵌封面的曲目写入同一张专辑封面。",
-            wswitch("cover.embed_missing", wc.embed_missing))}
         </div>
       </section>
 
@@ -252,6 +285,7 @@
     return `
       <div class="setting-layout">
         <div class="settings-stack">
+          ${wash().scope === "external" ? "" : coverModePanel()}
           <section class="panel">
             <div class="panel-head">
               <div class="panel-title">${icon("disc")}刷洗范围</div>
@@ -278,12 +312,19 @@
               <span class="panel-sub">可多选，一次任务内执行</span>
             </div>
             <div class="panel-body" style="padding-top:4px">
-              ${ACTION_LIST.map(
-                (action) => `<label class="checkline">
-                  <input type="checkbox" data-action="${action.key}" ${actions[action.key] ? "checked" : ""}>
+              ${coverBlockedNow()
+                ? `<div class="cover-mode-alert" style="margin-bottom:10px">目录结构不规范：本次刷洗不拉取、也不写入封面，只处理封面以外的元数据。完成后可执行「曲库目录结构整理」，再按目录封面模式补封面。</div>`
+                : ""}
+              ${ACTION_LIST.map((action) => {
+                const isCover = action.key.startsWith("cover");
+                const disabled =
+                  (coverBlockedNow() && isCover) ||
+                  (action.key === "cover_embed_all" && (draft.cover.cover_mode || "embed") === "folder");
+                return `<label class="checkline" ${disabled ? 'style="opacity:.45"' : ""}>
+                  <input type="checkbox" data-action="${action.key}" ${actions[action.key] ? "checked" : ""} ${disabled ? "disabled" : ""}>
                   <div><div class="label">${action.label}</div><div class="hint">${action.hint}</div></div>
-                </label>`
-              ).join("")}
+                </label>`;
+              }).join("")}
             </div>
           </section>`}
 
@@ -359,6 +400,9 @@
     const total = Number(preview.plan_total != null ? preview.plan_total : items.length);
     const sampleCount = (preview.plan_samples || []).length;
     box.innerHTML = `
+      ${preview.cover_blocked
+        ? `<div class="cover-mode-alert" style="margin-bottom:10px">目录封面模式：${esc(preview.cover_blocked.reason)}。本次不拉取、也不写入封面，只处理封面以外的元数据。</div>`
+        : ""}
       <div class="preview-stats">
         <div class="preview-stat">
           <b>${fmtNum(preview.affected_tracks != null ? preview.affected_tracks : preview.tracks)}</b>
@@ -411,6 +455,18 @@
     );
   }
 
+  async function maybeOfferOrganize(job) {
+    const detail = job.detail || {};
+    if (!detail.suggest_organize) return;
+    const blocked = detail.cover_skipped || {};
+    const ok = await window.TT.confirm(
+      "是否进行曲库目录结构整理？",
+      `本次因目录结构不规范跳过了封面写入${blocked.reason ? `（${blocked.reason}）` : ""}。\n现在可以按标签把散落单曲移动到「歌手 / 专辑」目录；整理完成后，再把封面模式切到「目录封面」重新拉取封面。\n整理会真实移动音频文件，请确认。`,
+      "去整理"
+    );
+    if (ok) window.App.go("organize");
+  }
+
   function renderProgress(job) {
     if (!job) return;
     runningJob = job;
@@ -442,6 +498,7 @@
           pollTimer = null;
           toast(job.status === "success" ? job.message || "刷洗完成" : job.message || "任务结束", job.status === "success" ? "ok" : "warn");
           window.App.refreshStatus();
+          maybeOfferOrganize(job);
         }
       } catch (err) {
         clearInterval(pollTimer);
@@ -452,8 +509,20 @@
     pollTimer = setInterval(tick, 1200);
   }
 
+  function effectiveActions() {
+    const actions = { ...wash().actions };
+    if (coverBlockedNow()) {
+      ["cover_missing", "cover_upgrade", "cover_compress", "cover_force", "cover_embed_all"].forEach(
+        (key) => {
+          actions[key] = false;
+        }
+      );
+    }
+    return actions;
+  }
+
   async function generatePreview() {
-    const actions = wash().actions;
+    const actions = effectiveActions();
     if (!Object.values(actions).some(Boolean)) return toast("请至少选择一项刷洗内容", "warn");
     try {
       const resp = await api("/api/studio/wash/preview", {
@@ -478,7 +547,7 @@
     try {
       const resp = await api("/api/studio/wash/run", {
         method: "POST",
-        body: { scope: scopePayload(), actions: wash().actions },
+        body: { scope: scopePayload(), actions: effectiveActions() },
       });
       toast("刷洗任务已启动", "ok");
       if (resp.job) watchJob(resp.job.id);
@@ -668,7 +737,10 @@
     draft = window.TT.state.settings ? JSON.parse(JSON.stringify(window.TT.state.settings.wash)) : null;
     paramsDirty = false;
     preview = null;
+    structure = null;
+    structureChecking = false;
     repaint();
+    if (draft && (draft.cover.cover_mode || "embed") === "folder") refreshStructure(true);
 
     root.addEventListener("click", async (event) => {
       const scopeBtn = event.target.closest("[data-scope]");
@@ -689,6 +761,21 @@
           draft.cover.compress_oversize = value > 0;
         }
         markParamsDirty();
+        repaint();
+        return;
+      }
+      const modeBtn = event.target.closest("[data-cover-mode]");
+      if (modeBtn) {
+        const mode = modeBtn.dataset.coverMode;
+        if (!draft || (draft.cover.cover_mode || "embed") === mode) return;
+        draft.cover.cover_mode = mode;
+        markParamsDirty();
+        if (mode === "folder") {
+          // 选目录封面时先提示「正在检测目录结构是否规范」，检测完再决定是否标红禁用
+          structure = null;
+          repaint();
+          return refreshStructure(true);
+        }
         repaint();
         return;
       }

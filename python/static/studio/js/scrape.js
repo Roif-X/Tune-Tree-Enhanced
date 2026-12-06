@@ -4,6 +4,8 @@
   const { $, $$, esc, icon, api, toast, fmtNum, fmtBytes } = window.TT;
 
   let draft = null;
+  let structure = null;
+  let structureChecking = false;
   let dirty = false;
 
   const SOURCE_LABELS = { apple: "Apple Music", qq: "QQ音乐", cloud: "网易云音乐", kugou: "酷狗音乐" };
@@ -60,6 +62,7 @@
               <span class="panel-sub">影响刮削与刷洗时的封面取舍</span>
             </div>
             <div class="panel-body">
+              ${window.TT.coverModeSeg(cover.cover_mode || "embed", structure, structureChecking)}
               ${row("封面首选边长", `<span id="min-side-hint">${MIN_SIDE_HINT(cover.min_side)}</span>`,
                 seg("cover.min_side", cover.min_side, [
                   { label: "600", value: 600 }, { label: "800", value: 800 },
@@ -84,10 +87,6 @@
                 switchHtml("cover.require_square", cover.require_square))}
               ${row("覆盖已有更清晰的封面", "开启后，抓到的封面会直接覆盖现有封面，即使现有封面比它更清晰也被替换，画质可能变差；默认关闭，自动监视不会改动已有封面。",
                 switchHtml("cover.overwrite_clearer", cover.overwrite_clearer))}
-              ${row("同步生成专辑目录封面", "在专辑目录写入 cover.jpg，便于其他播放器识别。",
-                switchHtml("cover.sync_folder_cover", cover.sync_folder_cover))}
-              ${row("补齐缺失的内嵌封面", "为没有内嵌封面的曲目写入同一张专辑封面。",
-                switchHtml("cover.embed_missing", cover.embed_missing))}
             </div>
           </section>
 
@@ -203,6 +202,7 @@
               <div class="summary-item" style="margin-top:16px"><span class="muted">封面标准</span><b style="font-size:13px" id="sum-min-side">${Number(draft.cover.min_side) === 0 ? "首选 最高" : `首选 ${draft.cover.min_side}px`}</b></div>
               <div class="summary-item"><span class="muted">体积上限</span><b style="font-size:13px" id="sum-max-kb">${Number(draft.cover.max_kb) === 0 ? "不限制" : fmtBytes(draft.cover.max_kb * 1024)}</b></div>
               <div class="summary-item"><span class="muted">封面压缩</span><b style="font-size:13px" id="sum-compress">${Number(draft.cover.min_side) === 0 ? "不压缩（音源原图）" : `≤ ${draft.cover.min_side}px`}</b></div>
+        <div class="summary-item"><span class="muted">封面模式</span><b style="font-size:13px" id="sum-cover-mode">${(() => { const m = (window.TT.COVER_MODES.find((x) => x.value === (draft.cover.cover_mode || "embed")) || {}).label || "内嵌"; return coverBlockedNow() ? `${m}（本次跳过）` : m; })()}</b></div>
               <div class="summary-item"><span class="muted">音源顺序</span><b style="font-size:13px" id="sum-sources">${draft.sources.map((s) => (SOURCE_LABELS[s] || s).replace("音乐", "")).join(" › ")}</b></div>
               <div class="hint-box" style="margin-top:12px">刮削会按专辑逐张匹配，网络请求较多；建议先处理「缺失封面」范围，再逐步扩大。</div>
             </div>
@@ -319,6 +319,22 @@
     root.innerHTML = body();
     bind(root);
     syncCoverInterlock();
+    if ((draft.cover.cover_mode || "embed") === "folder") refreshStructure(true);
+  }
+
+  async function refreshStructure(force) {
+    structureChecking = true;
+    try {
+      structure = await window.TT.coverStructure(force);
+    } catch (err) {
+      structure = null;
+    }
+    structureChecking = false;
+    paint();
+  }
+
+  function coverBlockedNow() {
+    return (draft.cover.cover_mode || "embed") === "folder" && structure && structure.ok === false;
   }
 
   function bind(root) {
@@ -342,6 +358,21 @@
           btn.classList.toggle("accent", btn === segBtn);
         });
         syncSummary();
+        return;
+      }
+
+      const modeBtn = event.target.closest("[data-cover-mode]");
+      if (modeBtn) {
+        const mode = modeBtn.dataset.coverMode;
+        if ((draft.cover.cover_mode || "embed") === mode) return;
+        draft.cover.cover_mode = mode;
+        markDirty();
+        if (mode === "folder") {
+          structure = null;
+          paint();
+          return refreshStructure(true);
+        }
+        paint();
         return;
       }
 
@@ -447,7 +478,11 @@
     const label = (SCOPE_OPTIONS.find((o) => o.key === scopeKey) || {}).label || scopeKey;
     const ok = await window.TT.confirm(
       "开始刮削",
-      `范围：${label}\n将按当前音源顺序与封面规范执行，任务在后台运行，可在「任务与日志」查看进度。`,
+      `范围：${label}\n将按当前音源顺序与封面规范执行，任务在后台运行，可在「任务与日志」查看进度。${
+        coverBlockedNow()
+          ? `\n\n注意：封面模式为「目录封面」，但${structure.reason}，本次只拉取封面以外的元数据。`
+          : ""
+      }`,
       "开始刮削"
     );
     if (!ok) return;
@@ -483,6 +518,18 @@
     });
   }
 
+  async function maybeOfferOrganize(job) {
+    const detail = job.detail || {};
+    if (!detail.suggest_organize) return;
+    const blocked = detail.cover_skipped || {};
+    const ok = await window.TT.confirm(
+      "是否进行曲库目录结构整理？",
+      `本次因目录结构不规范跳过了封面写入${blocked.reason ? `（${blocked.reason}）` : ""}。\n整理会把散落单曲按标签移动到「歌手 / 专辑」目录，之后可按「目录封面」模式重新拉取封面。\n整理会真实移动音频文件，请确认。`,
+      "去整理"
+    );
+    if (ok) window.App.go("organize");
+  }
+
   function watchScrapeJob(jobId) {
     if (jobTimer) clearInterval(jobTimer);
     const tick = async () => {
@@ -499,6 +546,7 @@
           jobTimer = null;
           toast(job.message || "刮削任务结束", job.status === "success" ? "ok" : "warn");
           window.App.refreshStatus();
+          maybeOfferOrganize(job);
         }
       } catch (err) {
         clearInterval(jobTimer);

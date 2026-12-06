@@ -21,6 +21,7 @@ from models.db import get_db
 from repository.album_repository import ensure_album
 from repository.artist_repository import ensure_artist
 from repository.library_repository import get_current_library_id, get_library_root
+from services.cover_policy import cover_blocked, cover_mode, write_targets
 from services.studio_queries import tag_complete
 from repository.track_repository import (
     add_op_log,
@@ -502,10 +503,11 @@ def process_album_cover(album, action: str, actions: dict,
         logger.warning("封面压缩失败（按原图写入）: %s", exc)
 
     changed = False
-    if conf.get("sync_folder_cover", True):
+    write_folder, write_embed = write_targets(cover_mode(settings))
+    if write_folder:
         written = _write_album_cover_file(album, final_data, root)
         changed = written is not None
-    if conf.get("embed_missing", True):
+    if write_embed:
         # 压缩场景的目标就是减小体积，因此连同已有内嵌封面一起重写；
         # 升级/补齐场景默认只补写缺失的内嵌封面，避免大库批量重写过慢。
         embed_all = bool(actions.get("cover_embed_all")) or action == "compress"
@@ -695,9 +697,11 @@ def build_plan(scope: dict, actions: dict, settings: dict,
     saved_estimate = 0
     max_kb = int(settings.get("cover", {}).get("max_kb", 2048))
     compress_side = int(settings.get("cover", {}).get("compress_max_side", 1500))
+    # 目录封面模式下，如果曲目直接躺在音乐库根目录，本次不碰封面
+    blocked = cover_blocked(settings, library_id)
 
-    if any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
-                                    "cover_compress", "cover_force")):
+    if not blocked and any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
+                                                    "cover_compress", "cover_force")):
         for album in albums:
             state = current_album_cover(album, root)
             action = _needs_cover_action(album, state, actions, settings)
@@ -788,6 +792,8 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         "affected_tagged": tagged,
         "affected_tags_incomplete": len(affected) - tagged,
         "saved_bytes_estimate": saved_estimate,
+        "cover_mode": cover_mode(settings),
+        "cover_blocked": blocked,
         "plan_samples": plan_items[:8],
         "plan_total": len(plan_items),
         # 完整清单供「查看全部」使用；只在超出上限时截断并告知
@@ -808,8 +814,14 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
     root = get_library_root()
 
     cover_targets = []
-    if any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
-                                    "cover_compress", "cover_force")):
+    blocked = cover_blocked(settings, library_id)
+    if blocked:
+        job.log(
+            f"封面模式：目录封面；{blocked['reason']}，本次跳过封面拉取与写入",
+            level="warning",
+        )
+    if not blocked and any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
+                                                    "cover_compress", "cover_force")):
         for album in albums:
             state = current_album_cover(album, root)
             action = _needs_cover_action(album, state, actions, settings)
@@ -898,4 +910,9 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
         commit()
     except Exception:  # noqa: BLE001
         logger.debug("写入刷洗日志失败", exc_info=True)
-    return {"message": summary}
+    if blocked:
+        # 交给前端弹窗询问：是否现在做曲库目录结构整理
+        with job._lock:  # noqa: SLF001 —— 与 job.log 相同的内部锁
+            job.detail["cover_skipped"] = blocked
+            job.detail["suggest_organize"] = True
+    return {"message": summary, "cover_blocked": blocked}

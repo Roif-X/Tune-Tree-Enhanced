@@ -24,6 +24,13 @@ def _set_planned_dirs(album_id: int, artist_dir: str, album_dir: str):
 
 
 def test_scan_writes_cover_next_to_track(library, make_track, mp3_data):
+    # 目录封面已改为可选（封面模式 folder / both），默认只写内嵌
+    from repository.settings_repository import get_studio_settings, save_studio_settings
+
+    settings = get_studio_settings()
+    settings["cover"]["cover_mode"] = "folder"
+    save_studio_settings(settings)
+
     track = make_track(data=mp3_data)
     write_cover(track["path"], _jpeg(), "image/jpeg")
     get_db().execute("UPDATE tracks SET has_cover=1 WHERE id=?", (track["id"],))

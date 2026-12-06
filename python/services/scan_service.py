@@ -634,11 +634,12 @@ ARTIST_COVER_FILENAME = "cover.jpg"
 
 
 def _ensure_covers(music_root: str, library_id: int | None = None):
-    # 目录 cover.jpg 是可选产物：用户在刮削中心关掉后，扫描不应再生成
+    # 目录 cover.jpg 只在「目录封面 / 同时」模式下才生成
     try:
         from repository.settings_repository import get_studio_settings
+        from services.cover_policy import cover_mode
 
-        if not get_studio_settings()["cover"].get("sync_folder_cover", True):
+        if cover_mode(get_studio_settings()) not in ("folder", "both"):
             return
     except Exception:  # noqa: BLE001
         pass

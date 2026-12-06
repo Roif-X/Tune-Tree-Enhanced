@@ -1056,3 +1056,33 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .ext-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 18px; }
 .ext-grid > div { display: flex; gap: 8px; font-size: 12px; align-items: baseline; }
 .ext-grid b { font-weight: 500; word-break: break-all; }
+
+/* ---------- 封面模式（刮削 / 刷洗顶部三选 + 目录结构禁用态） ---------- */
+.cover-mode-seg { width: 100%; display: flex; }
+/* 封面模式行整行占满：标签在上、三选与说明在下，避免窄屏把标签挤成一列 */
+.form-row.cover-mode-row { flex-direction: column; align-items: stretch; gap: 10px; }
+.form-row.cover-mode-row > .control { display: block; width: 100%; flex: 1 1 auto; }
+.cover-mode-seg button { flex: 1; padding: 7px 10px; font-size: 12.5px; }
+.cover-mode-seg.is-danger { border-color: rgba(244, 120, 140, 0.55); background: var(--bad-dim); }
+.cover-mode-seg.is-danger button.is-active,
+.cover-mode-seg button.is-active.is-danger {
+  background: var(--bad-dim);
+  color: var(--bad);
+  box-shadow: inset 0 0 0 1px rgba(244, 120, 140, 0.5);
+}
+.cover-mode-alert {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(244, 120, 140, 0.4);
+  background: var(--bad-dim);
+  color: var(--bad);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* 目录整理页的统计块 */
+.org-stats { gap: 28px; }
+.org-stat { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.org-stat b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.org-stat b.warn { color: var(--warn); }

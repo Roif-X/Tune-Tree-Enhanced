@@ -763,3 +763,44 @@ def api_external_run():
     )
     job_service.cleanup_finished()
     return jsonify({"ok": True, "job": job.snapshot()})
+
+# --------------------------------------------------------------------------
+# 曲库目录结构：检测 / 预览 / 整理
+# --------------------------------------------------------------------------
+@studio_bp.route("/api/studio/cover/structure", methods=["GET"])
+@require_auth
+def api_cover_structure():
+    """目录结构规范性检测：曲目是否直接躺在音乐库根目录（缺专辑父目录）。"""
+    from services.cover_policy import cover_mode, structure_report
+
+    settings = get_studio_settings()
+    report = structure_report(get_current_library_id())
+    report["cover_mode"] = cover_mode(settings)
+    report["blocks_cover"] = (report["cover_mode"] == "folder" and not report["ok"])
+    return jsonify({"ok": True, "structure": report})
+
+
+@studio_bp.route("/api/studio/organize/preview", methods=["GET"])
+@require_auth
+def api_organize_preview():
+    """整理预览：将把哪些曲目移动到「歌手/专辑」目录。"""
+    from services.organize_service import plan_structure
+
+    plan = plan_structure(get_current_library_id())
+    return jsonify({"ok": True, "plan": plan})
+
+
+@studio_bp.route("/api/studio/organize/run", methods=["POST"])
+@require_auth
+def api_organize_run():
+    """真实移动文件：按标签建「歌手/专辑」目录并归位，同时回填 DB 归属。"""
+    from services.organize_service import organize_structure
+
+    if job_service.is_type_running("organize"):
+        return jsonify({"ok": False, "message": "已有目录整理任务在运行"}), 409
+
+    library_id = get_current_library_id()
+    job = job_service.create_job("organize", "曲库目录结构整理", library_id=library_id)
+    job_service.run_job(job, lambda job_obj: organize_structure(library_id, job_obj))
+    job_service.cleanup_finished()
+    return jsonify({"ok": True, "job": job.snapshot()})

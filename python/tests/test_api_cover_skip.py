@@ -277,7 +277,13 @@ def test_scan_clears_skip_when_cover_appears(client, artists, library, app_ctx):
     from pathlib import Path
 
     from repository.artist_repository import get_artist_by_id
+    from repository.settings_repository import get_studio_settings, save_studio_settings
     from services.scan_service import _ensure_covers
+
+    # 目录封面现在由封面模式控制，默认 embed 不写 cover.jpg，这里显式选 folder
+    _settings = get_studio_settings()
+    _settings["cover"]["cover_mode"] = "folder"
+    save_studio_settings(_settings)
 
     client.post(f"/api/artists/{artists['a']}/cover-skip", json={"skip": True})
     assert get_artist_by_id(artists["a"])["cover_skip"] == 1

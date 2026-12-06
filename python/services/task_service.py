@@ -287,6 +287,25 @@ def run_scrape_task():
     """执行刮削任务"""
     result = {"success": 0, "failed": 0, "skipped": 0}
 
+    # 封面落盘方式与刷洗统一：目录封面模式下结构不规范就整轮不写封面
+    from repository.settings_repository import get_studio_settings
+    from services.cover_policy import (
+        album_dir_for_track,
+        cover_blocked,
+        cover_mode,
+        write_folder_cover,
+        write_targets,
+    )
+
+    scrape_settings = get_studio_settings()
+    cover_skipped = cover_blocked(scrape_settings, get_current_library_id())
+    if cover_skipped:
+        logger.warning("定时刮削跳过封面：%s", cover_skipped["reason"])
+        write_folder, write_embed = False, False
+    else:
+        write_folder, write_embed = write_targets(cover_mode(scrape_settings))
+    cover_dirs_done: set[str] = set()
+
     # 获取待处理的歌曲（缺少标签的）
     pending_tracks = get_pending_tracks(library_id=get_current_library_id())
 
@@ -332,13 +351,20 @@ def run_scrape_task():
                         if any(k in updated for k in ("artist", "album", "title")):
                             pending_updates.append((track_id, {"organized": 0}))
 
-                # 写入封面
-                if scraped_data.get("_cover_data"):
+                # 写入封面（按封面模式：内嵌 / 目录 cover.jpg / 两者）
+                if scraped_data.get("_cover_data") and (write_embed or write_folder):
                     import base64
 
                     cover_data = base64.b64decode(scraped_data["_cover_data"])
-                    write_cover(track_path, cover_data, "image/jpeg")
-                    pending_updates.append((track_id, {"has_cover": 1}))
+                    if write_embed:
+                        write_cover(track_path, cover_data, "image/jpeg")
+                        pending_updates.append((track_id, {"has_cover": 1}))
+                    if write_folder:
+                        album_dir = album_dir_for_track(track_path)
+                        key = os.path.normcase(str(album_dir))
+                        if album_dir and key not in cover_dirs_done:
+                            cover_dirs_done.add(key)
+                            write_folder_cover(album_dir, cover_data)
 
                 # 写入歌词
                 if scraped_data.get("lyrics") is not None:

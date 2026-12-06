@@ -351,8 +351,58 @@
     });
   });
 
+  /* ---------- 封面模式（刮削中心 / 刷洗元数据共用） ---------- */
+  const COVER_MODES = [
+    { value: "embed", label: "内嵌", desc: "向音乐元数据中嵌入封面图" },
+    { value: "folder", label: "目录封面", desc: "在专辑目录下生成 cover.jpg 封面文件" },
+    { value: "both", label: "同时", desc: "同时嵌入和生成封面" },
+  ];
+
+  let structureCache = null;
+
+  async function coverStructure(force) {
+    if (!structureCache || force) {
+      const resp = await api("/api/studio/cover/structure");
+      structureCache = resp.structure || {};
+    }
+    return structureCache;
+  }
+
+  /* 封面模式选择器：blocked 时整段标红并给出禁用原因 */
+  function coverModeSeg(mode, structure, checking, opts) {
+    const showLabel = !opts || opts.label !== false;
+    const blocked = mode === "folder" && structure && structure.ok === false;
+    const info = COVER_MODES.find((m) => m.value === mode) || COVER_MODES[0];
+    let note = "";
+    if (mode === "folder") {
+      if (checking || !structure) {
+        note = `<div class="hint" style="margin-top:8px">正在检测目录结构是否规范…</div>`;
+      } else if (blocked) {
+        note = `<div class="cover-mode-alert">⚠ 目录结构不规范：${esc(structure.reason || "歌曲缺少专辑父文件夹")}（音乐库根目录：${esc(structure.root || "—")}）。本次将跳过封面的拉取与写入，只处理封面以外的元数据；完成后可按「曲库目录结构整理」归位，再用目录封面模式补封面。</div>`;
+      } else {
+        note = `<div class="hint" style="margin-top:8px">目录结构规范：音乐库根目录 ${esc(structure.root || "—")} 下没有直接散落的曲目。</div>`;
+      }
+    }
+    return `
+      <div class="form-row cover-mode-row">
+        ${showLabel ? `<div><div class="label">封面模式</div><div class="hint">决定新封面写到哪里。内嵌最可靠；大量单曲挤在同一目录时，目录封面会互相覆盖。</div></div>` : ""}
+        <div class="control">
+          <div style="width:100%">
+          <div class="seg cover-mode-seg ${blocked ? "is-danger" : ""}">
+            ${COVER_MODES.map((m) => `<button type="button" data-cover-mode="${m.value}" class="${m.value === mode ? "is-active accent" : ""} ${m.value === "folder" && blocked ? "is-danger" : ""}">${m.label}</button>`).join("")}
+          </div>
+          <div class="hint" style="margin-top:8px" id="cover-mode-desc">${esc(info.desc)}</div>
+          ${note}
+          </div>
+        </div>
+      </div>`;
+  }
+
   window.TT = {
     state,
+    COVER_MODES,
+    coverStructure,
+    coverModeSeg,
     $,
     $$,
     esc,

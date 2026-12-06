@@ -9,6 +9,7 @@
     libraries: { title: "音乐库", sub: "多库切换与目录管理" },
     scrape: { title: "刮削中心", sub: "封面规范、音源顺序与自动监视" },
     wash: { title: "刷洗元数据", sub: "按规范批量改写标签、封面与歌词" },
+    organize: { title: "曲库目录结构整理", sub: "按标签把散落单曲归位到「歌手 / 专辑」目录" },
     tasks: { title: "任务与日志", sub: "后台任务进度、历史记录与操作日志" },
   };
   const THEME_KEY = "tt_studio_theme";
