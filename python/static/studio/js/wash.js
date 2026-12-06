@@ -357,10 +357,14 @@
       .join("");
     box.innerHTML = `
       <div class="preview-stats">
-        <div class="preview-stat"><b data-preview-num="albums">${fmtNum(preview.albums)}</b><span>张专辑</span></div>
-        <div class="preview-stat"><b data-preview-num="tracks">${fmtNum(preview.tracks)}</b><span>首曲目</span></div>
+        <div class="preview-stat">
+          <b>${fmtNum(preview.affected_tracks != null ? preview.affected_tracks : preview.tracks)}</b>
+          <span>首单曲受影响（${fmtNum(preview.affected_albums != null ? preview.affected_albums : preview.albums)} 张专辑）</span>
+        </div>
       </div>
-      <div class="muted" style="font-size:11.5px;margin-top:8px">扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目</div>
+      <div class="muted" style="font-size:11.5px;margin-top:8px">
+        其中 ${fmtNum(preview.affected_tagged || 0)} 首含完整标签 · 扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目
+      </div>
       ${samples ? `<div class="sample-list">${samples}</div>` : ""}
       ${total > samples.length ? `<button class="btn sm ghost" id="preview-all" style="margin-top:10px;width:100%">查看全部 ${fmtNum(total)} 项</button>` : ""}`;
     const allBtn = $("#preview-all");
@@ -382,8 +386,8 @@
       .join("");
     window.TT.openDrawer(
       "完整处理清单",
-      `${fmtNum(preview.albums)} 张专辑 · ${fmtNum(preview.tracks)} 首曲目${
-        preview.cover_all_truncated ? "（列表已截断，仅显示前 3000 项）" : ""
+      `${fmtNum(preview.affected_tracks)} 首单曲受影响（${fmtNum(preview.affected_albums)} 张专辑）${
+        preview.cover_all_truncated ? " · 列表已截断，仅显示前 3000 项" : ""
       }`,
       `<div class="sample-list" style="margin-top:0">${rows || `<div class="muted">没有可展示的条目</div>`}</div>`
     );
@@ -449,7 +453,7 @@
     if (!preview) return;
     const ok = await window.TT.confirm(
       "确认开始刷洗",
-      `范围：${scopeLabel()}\n将处理 ${preview.albums} 张专辑、${preview.tracks} 首曲目。\n刷洗会直接改写音频文件，请确认已了解影响。`,
+      `范围：${scopeLabel()}\n受影响 ${fmtNum(preview.affected_tracks)} 首单曲（${fmtNum(preview.affected_albums)} 张专辑），其中 ${fmtNum(preview.affected_tagged)} 首已含完整标签。\n刷洗会直接改写音频文件，请确认已了解影响。`,
       "开始刷洗"
     );
     if (!ok) return;

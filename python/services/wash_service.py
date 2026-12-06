@@ -735,10 +735,32 @@ def build_plan(scope: dict, actions: dict, settings: dict,
             if need_tags or need_lyrics:
                 track_targets.append(track["id"])
 
+    # 受影响的曲目范围：封面按专辑生效，专辑内每首歌都会被写封面/重写内嵌，
+    # 所以要把这些专辑的曲目一并算进来，再并上标签/歌词目标。
+    cover_album_ids = {c["album_id"] for c in cover_targets}
+    target_ids = set(track_targets)
+    affected = {
+        t["id"]: t
+        for t in tracks
+        if t["album_id"] in cover_album_ids or t["id"] in target_ids
+    }
+    tagged = sum(
+        1
+        for t in affected.values()
+        if (t["title"] or "").strip()
+        and (t["artist"] or "").strip()
+        and (t["album"] or "").strip()
+        and not t["pending"]
+    )
+
     return {
         "albums": len(cover_targets),
         "tracks": len(track_targets),
         "total_steps": len(cover_targets) + len(track_targets),
+        # 受影响范围：曲目数（覆盖到的专辑数），以及其中已有完整标签的曲目数
+        "affected_tracks": len(affected),
+        "affected_albums": len({t["album_id"] for t in affected.values() if t["album_id"]}),
+        "affected_tagged": tagged,
         "saved_bytes_estimate": saved_estimate,
         "cover_samples": cover_targets[:8],
         # 完整清单供「查看全部」使用；只在超出上限时截断并告知

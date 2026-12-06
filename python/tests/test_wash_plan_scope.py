@@ -22,3 +22,24 @@ def test_plan_counts_all_missing_cover_albums(library, make_track):
     assert plan["scope"]["albums"] == total
     assert plan["albums"] == total
     assert plan["total_steps"] == total
+
+
+def test_plan_reports_affected_tracks(library, make_track):
+    """受影响范围按曲目算：封面按专辑生效，专辑内每首都要计入。"""
+    make_track(name="01. A.mp3", album="合辑甲", artist="艺术家甲")
+    make_track(name="02. B.mp3", album="合辑甲", artist="艺术家甲")
+    make_track(name="01. C.mp3", album="合辑乙", artist="艺术家乙")
+
+    settings = get_studio_settings()
+    plan = wash_service.build_plan(
+        {"mode": "all"},
+        {"cover_force": True},
+        settings,
+        library["id"],
+    )
+
+    assert plan["albums"] == 2
+    assert plan["affected_albums"] == 2
+    assert plan["affected_tracks"] == 3
+    # 造出来的曲目标题/艺术家/专辑都齐全，且 pending=0
+    assert plan["affected_tagged"] == 3
