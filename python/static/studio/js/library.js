@@ -28,14 +28,28 @@
     { key: "orphan", label: "未归属专辑", icon: "warn" },
   ];
 
+  function filterLabel(mode, f) {
+    if (mode !== "tracks") return f.label;
+    const side = coverMode === "folder" ? "目录" : "内嵌";
+    if (f.key === "missing_cover") return `缺失${side}封面`;
+    if (f.key === "has_cover") return `已有${side}封面`;
+    return f.label;
+  }
+
   const filtersOf = (mode) => (mode === "tracks" ? FILTERS_TRACK : FILTERS_ALBUM);
   const filterKey = (mode) => (mode === "tracks" ? lib().trackFilter : lib().filter);
 
   let data = { items: [], total: 0, pages: 1, facets: {} };
   let lastFetch = 0;
+  let coverMode = "embed";
   // 从单曲模式点进专辑时，用来在抽屉里高亮那一条
   let focusTrackId = null;
   const lib = () => window.TT.state.library;
+
+  function trackSel() {
+    const state = lib();
+    return state.selectionTracks || (state.selectionTracks = new Set());
+  }
 
   function shell() {
     const mode = lib().mode || "albums";
@@ -48,7 +62,7 @@
           ${filters.map(
             (f) => `
             <button class="filter-item ${active === f.key ? "is-active" : ""}" data-filter="${f.key}">
-              <span style="display:flex;align-items:center;gap:8px">${icon(f.icon)}${esc(f.label)}</span>
+              <span style="display:flex;align-items:center;gap:8px">${icon(f.icon)}${esc(filterLabel(mode, f))}</span>
               <span class="filter-count" data-count="${f.key}">—</span>
             </button>`
           ).join("")}
@@ -58,6 +72,10 @@
             <div class="seg" id="lib-mode">
               <button data-mode="albums" class="${mode === "albums" ? "is-active" : ""}">专辑</button>
               <button data-mode="tracks" class="${mode === "tracks" ? "is-active" : ""}">单曲</button>
+            </div>
+            <div class="seg" id="lib-cover-mode" title="封面统计与显示口径">
+              <button data-cmode="embed" class="${coverMode === "embed" ? "is-active" : ""}">内嵌封面</button>
+              <button data-cmode="folder" class="${coverMode === "folder" ? "is-active" : ""}">目录封面</button>
             </div>
             <label class="search-box">
               ${icon("search")}
@@ -74,7 +92,6 @@
             ${mode === "albums" ? `<button class="btn sm ghost" id="lib-select-all">全选本页</button>` : ""}
             <div id="lib-selection" class="hidden" style="display:flex;align-items:center;gap:8px">
               <span class="muted" id="lib-sel-count">已选 0 张</span>
-              <button class="btn sm primary" id="lib-batch-wash">${icon("wash")}批量刷洗</button>
               <button class="btn sm ghost" id="lib-clear-sel">取消</button>
             </div>
           </div>
@@ -83,6 +100,13 @@
           </div>
           <div class="pager" id="lib-pager"></div>
         </section>
+      </div>
+      <div class="selection-dock" id="lib-dock" hidden>
+        <span class="dock-count" id="dock-count"></span>
+        <div class="dock-actions">
+          <button class="btn sm primary" id="dock-manual">${icon("scrape")}手动刮削</button>
+          <button class="btn sm" id="dock-wash">${icon("wash")}刷洗队列</button>
+        </div>
       </div>`;
   }
 
@@ -93,13 +117,16 @@
       tags.push(`<span class="tag">${fmtFormat(item.dominant_format)}</span>`);
     }
     if (item.cover.exists && item.cover.side) {
-      tags.push(`<span class="tag">${item.cover.side}px</span>`);
+      const sideLabel = item.cover.mode === "folder" ? "目录" : "内嵌";
+      tags.push(`<span class="tag">${sideLabel} ${item.cover.side}px</span>`);
     }
     if (flags.includes("low_res")) tags.push(`<span class="tag warn">低清</span>`);
     if (flags.includes("oversize")) tags.push(`<span class="tag warn">超大</span>`);
     if (flags.includes("abnormal")) tags.push(`<span class="tag bad">异常</span>`);
     if (flags.includes("incomplete_tags")) tags.push(`<span class="tag warn">标签缺${item.tag_gap_count || 0}</span>`);
-    if (!item.cover.exists) tags.push(`<span class="tag">无封面</span>`);
+    if (!item.cover.exists) {
+      tags.push(`<span class="tag">无${item.cover.mode === "folder" ? "目录" : "内嵌"}封面</span>`);
+    }
     return tags.join("");
   }
 
@@ -130,18 +157,30 @@
 
   function trackRow(item, focusId) {
     const gaps = item.gaps || [];
+    const selected = trackSel().has(item.id);
+    // 无论整体用哪种封面口径，单曲这一栏都如实显示「内嵌」情况
+    const coverCell = item.embedded_cover
+      ? `<span class="tag ok">内嵌${item.embedded_side ? " " + item.embedded_side + "px" : ""}</span>`
+      : `<span class="tag">无内嵌</span>`;
+    const modeCell = item.cover_mode === "folder"
+      ? (item.has_cover ? `<span class="tag ok">有目录封面</span>` : `<span class="tag warn">无目录封面</span>`)
+      : "";
     return `
       <tr class="track-row ${focusId && focusId === item.id ? "is-focus" : ""}" data-track="${item.id}" data-album="${item.album_id || ""}" style="cursor:${item.album_id ? "pointer" : "default"}">
+        <td class="num" style="width:34px"><input type="checkbox" class="row-check" data-track-check="${item.id}" ${selected ? "checked" : ""}></td>
         <td class="num" style="width:48px">${item.track_num != null ? String(item.track_num).padStart(2, "0") : "—"}</td>
-        <td class="strong" style="max-width:300px">
+        <td class="strong" style="max-width:280px">
           <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.title || item.filename)}</div>
           ${item.orphan ? `<div style="margin-top:4px"><span class="tag warn">未归属专辑</span></div>` : ""}
         </td>
-        <td style="max-width:150px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.artist)}</div></td>
-        <td style="max-width:200px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.album)}</div></td>
+        <td style="max-width:140px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.artist)}</div></td>
+        <td style="max-width:180px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.album)}</div></td>
         <td class="num" style="white-space:nowrap">${fmtFormat(item.ext)} · ${fmtBitrate(item.bitrate)}</td>
-        <td style="width:96px;white-space:nowrap">${item.has_cover ? `<span class="tag ok">封面</span>` : `<span class="tag">无封面</span>`} ${item.has_lyrics ? `<span class="tag ok">歌词</span>` : `<span class="tag">无歌词</span>`}</td>
-        <td style="max-width:220px">${gaps.length ? gaps.map((g) => `<span class="tag warn">缺${esc(g)}</span>`).join(" ") : `<span class="tag ok">完整</span>`}</td>
+        <td style="width:150px;white-space:nowrap">${coverCell} ${modeCell} ${item.has_lyrics ? `<span class="tag ok">歌词</span>` : `<span class="tag">无歌词</span>`}</td>
+        <td style="max-width:180px">${gaps.length ? gaps.map((g) => `<span class="tag warn">缺${esc(g)}</span>`).join(" ") : `<span class="tag ok">完整</span>`}</td>
+        <td style="width:132px;white-space:nowrap">
+          <button class="btn sm ghost" data-manual-track="${item.id}">手动刮削</button>
+        </td>
       </tr>`;
   }
 
@@ -155,18 +194,35 @@
       grid.style.display = "block";
       grid.innerHTML = data.items.length
         ? `<div class="table-wrap"><table class="table">
-             <thead><tr><th>#</th><th>标题</th><th>艺术家</th><th>专辑</th><th>格式</th><th>标签状态</th><th>缺失字段</th></tr></thead>
+             <thead><tr><th></th><th>#</th><th>标题</th><th>艺术家</th><th>专辑</th><th>格式</th><th>标签状态</th><th>缺失字段</th><th>操作</th></tr></thead>
              <tbody>${rows}</tbody></table></div>
-             <div class="muted" style="font-size:11.5px;margin-top:8px">点击任意一行可跳转到它所属的专辑；未归属专辑的曲目没有可跳转目标。</div>`
+             <div class="muted" style="font-size:11.5px;margin-top:8px">勾选一首可直接「手动刮削」；勾选多首可加入「刷洗队列」并跳到刷洗页。点击行的其他位置可跳转到所属专辑。</div>`
         : `<div class="empty">${icon("library")}<div>该筛选条件下没有曲目</div><div class="muted" style="margin-top:6px">试试换个筛选条件，或先扫描曲库</div></div>`;
       grid.querySelectorAll(".track-row").forEach((node) => {
-        node.addEventListener("click", () => {
+        node.addEventListener("click", (event) => {
+          if (event.target.closest("[data-track-check]") || event.target.closest("[data-manual-track]")) return;
           const albumId = Number(node.dataset.album || 0);
           if (!albumId) {
             toast("这条曲目还没有归属专辑，先刮削或整理后才能跳转", "warn");
             return;
           }
           openAlbum(albumId, Number(node.dataset.track));
+        });
+      });
+      grid.querySelectorAll("[data-track-check]").forEach((box) => {
+        box.addEventListener("click", (event) => event.stopPropagation());
+        box.addEventListener("change", () => {
+          const id = Number(box.dataset.trackCheck);
+          const sel = trackSel();
+          if (box.checked) sel.add(id);
+          else sel.delete(id);
+          updateSelectionBar();
+        });
+      });
+      grid.querySelectorAll("[data-manual-track]").forEach((btn) => {
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          window.TT.openManualScrape(Number(btn.dataset.manualTrack));
         });
       });
     } else {
@@ -226,11 +282,27 @@
   }
 
   function updateSelectionBar() {
+    const mode = lib().mode || "albums";
+    const count = mode === "tracks" ? trackSel().size : lib().selection.size;
+    const unit = mode === "tracks" ? "首" : "张";
     const bar = $("#lib-selection");
-    if (!bar) return;
-    const count = lib().selection.size;
-    bar.classList.toggle("hidden", count === 0);
-    if (count) $("#lib-sel-count").textContent = `已选 ${count} 张`;
+    if (bar) {
+      bar.classList.toggle("hidden", count === 0);
+      if (count) $("#lib-sel-count").textContent = `已选 ${count} ${unit}`;
+    }
+    const dock = $("#lib-dock");
+    if (!dock) return;
+    dock.hidden = count === 0;
+    if (!count) return;
+    $("#dock-count").textContent = `已选 ${count} ${unit}`;
+    // 单选 → 手动刮削；多选 → 刷洗队列。两个按钮互斥点亮。
+    const multi = count > 1;
+    const manual = $("#dock-manual");
+    const washBtn = $("#dock-wash");
+    manual.classList.toggle("is-disabled", multi);
+    manual.disabled = multi;
+    washBtn.disabled = !multi;
+    washBtn.classList.toggle("is-disabled", !multi);
   }
 
   function toggleSelect(id, node) {
@@ -257,6 +329,8 @@
     const endpoint = mode === "tracks" ? "/api/studio/tracks?" : "/api/studio/albums?";
     try {
       data = await api(endpoint + params.toString());
+      coverMode = data.cover_mode || coverMode;
+      $$("#lib-cover-mode button").forEach((n) => n.classList.toggle("is-active", n.dataset.cmode === coverMode));
       lastFetch = Date.now();
       paint();
     } catch (err) {
@@ -321,14 +395,15 @@
         (track) => `
         <tr ${focusTrackId === track.id ? `class="is-focus" id="focus-track"` : ""}>
           <td class="num" style="width:44px">${track.track_num != null ? String(track.track_num).padStart(2, "0") : "—"}</td>
-          <td class="strong" style="max-width:280px">
+          <td class="strong" style="max-width:260px">
             <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(track.title || track.filename)}</div>
             ${track.reasons.length ? `<div style="margin-top:4px">${track.reasons.map((r) => `<span class="tag warn">${esc(r)}</span>`).join(" ")}</div>` : ""}
           </td>
           <td>${esc(track.artist || "—")}</td>
           <td class="num">${fmtFormat(track.ext)} · ${fmtBitrate(track.bitrate)}</td>
-          <td style="width:52px" title="内嵌封面">${track.has_cover ? `<span class="tag ok">封面</span>` : `<span class="tag">无</span>`}</td>
+          <td style="width:96px" title="内嵌封面">${track.has_cover ? `<span class="tag ok">内嵌${track.embedded_side ? " " + track.embedded_side + "px" : ""}</span>` : `<span class="tag">无内嵌</span>`}</td>
           <td style="width:52px" title="歌词">${track.has_lyrics ? `<span class="tag ok">歌词</span>` : `<span class="tag">无</span>`}</td>
+          <td style="width:96px"><button class="btn sm ghost" data-manual-track="${track.id}">手动刮削</button></td>
         </tr>`
       )
       .join("");
@@ -351,24 +426,38 @@
           </div>
         </div>
       </div>
-      ${album.cover && album.cover.exists ? `<div class="hint-box" style="margin-bottom:12px">专辑封面 ${album.cover.side ? album.cover.side + "×" + album.cover.side + " 像素 · " : ""}${album.cover.kb || 0} KB</div>` : `<div class="hint-box warn" style="margin-bottom:12px">该专辑还没有封面文件，可在「刷洗元数据」中一键补全。</div>`}
+      ${album.cover && album.cover.side ? `<div class="hint-box" style="margin-bottom:12px">${album.cover.mode === "folder" ? "目录专辑封面" : "内嵌封面"} ${album.cover.side}×${album.cover.side} 像素 · ${album.cover.kb || 0} KB</div>` : `<div class="hint-box warn" style="margin-bottom:12px">该专辑在「${album.cover && album.cover.mode === "folder" ? "目录封面" : "内嵌封面"}」口径下还没有封面，可在「刷洗元数据」中补全。</div>`}
       <div class="table-wrap">
         <table class="table">
-          <thead><tr><th>#</th><th>标题</th><th>艺术家</th><th>格式</th><th colspan="2">标签</th></tr></thead>
-          <tbody>${rows || `<tr><td colspan="6"><div class="empty">该专辑暂无曲目</div></td></tr>`}</tbody>
+          <thead><tr><th>#</th><th>标题</th><th>艺术家</th><th>格式</th><th>内嵌封面</th><th>歌词</th><th>操作</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="7"><div class="empty">该专辑暂无曲目</div></td></tr>`}</tbody>
         </table>
       </div>`;
 
     $("#drawer-foot").innerHTML = `
       <button class="btn ghost" data-act="close">关闭</button>
+      <button class="btn" data-act="manual">${icon("scrape")}手动刮削</button>
       <button class="btn" data-act="scrape">${icon("scrape")}刮削此专辑</button>
       <button class="btn primary" data-act="wash">${icon("wash")}刷洗此专辑</button>`;
     $("#drawer-foot [data-act='close']").addEventListener("click", closeDrawer);
     $("#drawer-foot [data-act='scrape']").addEventListener("click", () => startScrapeAlbum(albumId));
+    $("#drawer-foot [data-act='manual']").addEventListener("click", () => {
+      const first = tracks[0];
+      if (!first) return toast("该专辑暂无曲目", "warn");
+      window.TT.openManualScrape(first.id);
+    });
     $("#drawer-foot [data-act='wash']").addEventListener("click", () => {
       lib().selection = new Set([albumId]);
+      lib().queue = [albumId];
+      lib().queueMode = "albums";
       closeDrawer();
       window.App.go("wash", { scope: "selection" });
+    });
+    $$("#drawer-body [data-manual-track]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        window.TT.openManualScrape(Number(btn.dataset.manualTrack));
+      });
     });
 
     const focusRow = $("#focus-track");
@@ -378,12 +467,21 @@
     }
   }
 
-  async function render(root) {
+  async function render(root, params) {
     const state = lib();
     state.mode = state.mode === "tracks" ? "tracks" : "albums";
+    // 从首页覆盖率 / 浮动栏跳进来时可以指定初始视图与筛选
+    if (params && params.mode) state.mode = params.mode === "tracks" ? "tracks" : "albums";
+    if (params && params.filter) {
+      if (state.mode === "tracks") state.trackFilter = params.filter;
+      else state.filter = params.filter;
+      state.page = 1;
+      data = { items: [], total: 0, pages: 1, facets: {} };
+    }
     state.filter = state.filter || "all";
     state.trackFilter = state.trackFilter || "all";
     state.selection = state.selection || new Set();
+    state.selectionTracks = state.selectionTracks || new Set();
 
     root.innerHTML = shell();
 
@@ -394,6 +492,26 @@
       state.page = 1;
       data = { items: [], total: 0, pages: 1, facets: {} };
       render(root);
+    });
+
+    // 封面口径切换：内嵌看标签，目录只看专辑目录里的 cover.jpg
+    $("#lib-cover-mode").addEventListener("click", async (event) => {
+      const btn = event.target.closest("[data-cmode]");
+      if (!btn || btn.dataset.cmode === coverMode) return;
+      coverMode = btn.dataset.cmode;
+      $$("#lib-cover-mode button").forEach((n) => n.classList.toggle("is-active", n === btn));
+      try {
+        await api("/api/studio/settings", {
+          method: "POST",
+          body: { settings: { cover: { cover_mode: coverMode }, wash: { cover: { cover_mode: coverMode } } } },
+        });
+        if (window.TT.state.settings) window.TT.state.settings.cover.cover_mode = coverMode;
+        data = { items: [], total: 0, pages: 1, facets: {} };
+        // 重新渲染一次，让左侧「缺失 X 封面」文案和卡片徽标跟着新口径刷新
+        await render(root);
+      } catch (err) {
+        toast(err.message, "error");
+      }
     });
 
     $("#filters").addEventListener("click", (event) => {
@@ -429,7 +547,31 @@
     if ($("#lib-clear-sel")) {
       $("#lib-clear-sel").addEventListener("click", () => {
         state.selection.clear();
+        trackSel().clear();
         paint();
+      });
+    }
+    if ($("#dock-manual")) {
+      $("#dock-manual").addEventListener("click", () => {
+        const ids = state.mode === "tracks" ? Array.from(trackSel()) : Array.from(state.selection);
+        if (ids.length !== 1) return;
+        if (state.mode === "tracks") {
+          window.TT.openManualScrape(ids[0]);
+        } else {
+          openAlbum(ids[0]);
+          toast("在专辑内选择单曲后即可手动刮削", "warn");
+        }
+      });
+    }
+    if ($("#dock-wash")) {
+      // 刷洗队列：把勾选结果存成队列，跳到刷洗页并自动选中「已选队列」
+      $("#dock-wash").addEventListener("click", () => {
+        const isTracks = state.mode === "tracks";
+        const ids = isTracks ? Array.from(trackSel()) : Array.from(state.selection);
+        if (!ids.length) return;
+        state.queue = ids;
+        state.queueMode = isTracks ? "tracks" : "albums";
+        window.App.go("wash", { scope: "selection" });
       });
     }
     if ($("#lib-batch-wash")) {

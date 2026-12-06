@@ -10,15 +10,85 @@ import logging
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
 
 from models.db import get_db
 from repository.library_repository import get_library_root
+from services.cover_policy import cover_mode
 from services.cover_service import inspect_image
 
 logger = logging.getLogger("tunetree")
 
 ALBUM_COVER_FILENAME = "cover.jpg"
+
+def _current_cover_mode() -> str:
+    """当前封面模式；"封面模式"设置只影响统计口径，读不到时按内嵌处理。"""
+    try:
+        from repository.settings_repository import get_studio_settings
+
+        return cover_mode(get_studio_settings())
+    except Exception:  # noqa: BLE001
+        logger.debug("读取封面模式失败，回退内嵌", exc_info=True)
+        return "embed"
+
+
+# 内嵌封面解析缓存：(路径, mtime, 体积) -> {side, kb}
+_embedded_cache: dict[tuple, dict] = {}
+_embedded_lock = threading.Lock()
+
+
+def embedded_cover_info(path: str | None) -> dict:
+    """读取音频文件内嵌封面的边长与体积（只解析标签，不解码整首歌）。
+
+    只有 has_cover=1 的曲目才会调用，所以一次列表请求最多解析百来首；
+    结果按 (路径, mtime, 体积) 缓存，重复刷新几乎零成本。
+    """
+    empty = {"exists": False, "side": 0, "kb": 0}
+    if not path:
+        return empty
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return empty
+    key = (str(path), int(stat.st_mtime), stat.st_size)
+    with _embedded_lock:
+        cached = _embedded_cache.get(key)
+    if cached is not None:
+        return cached
+
+    info = dict(empty)
+    try:
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(path)
+        data = None
+        pictures = getattr(audio, "pictures", None)
+        if pictures:
+            data = pictures[0].data
+        else:
+            tags = getattr(audio, "tags", None) or {}
+            apic = tags.getall("APIC") if hasattr(tags, "getall") else []
+            if apic:
+                data = apic[0].data
+            elif getattr(audio, "tags", None) and audio.tags.get("covr"):
+                data = bytes(audio.tags.get("covr")[0])
+        if data:
+            parsed = inspect_image(data[:512 * 1024])
+            if parsed.get("width"):
+                info = {
+                    "exists": True,
+                    "side": int(parsed["width"]),
+                    "kb": round(len(data) / 1024, 1),
+                }
+    except Exception:  # noqa: BLE001 —— 单个损坏文件不能拖垮整个列表
+        logger.debug("读取内嵌封面失败: %s", path, exc_info=True)
+
+    with _embedded_lock:
+        if len(_embedded_cache) > 20000:
+            _embedded_cache.clear()
+        _embedded_cache[key] = info
+    return info
 
 # 「标签完整」的统一判据：曲库预览、元数据概况、刷洗预览都必须用这一套，
 # 否则同一批曲目在不同页面会得到三个不同的「完整」数字。
@@ -154,7 +224,9 @@ def _album_rows(library_id: int | None) -> list:
                                    OR t.artist IS NULL OR TRIM(t.artist)='' THEN 1 ELSE 0 END), 0)
                    AS broken_count,
                (SELECT t2.path FROM tracks t2 WHERE t2.album_id = al.id
-                 ORDER BY t2.id LIMIT 1) AS sample_track_path
+                 ORDER BY t2.id LIMIT 1) AS sample_track_path,
+               (SELECT t3.path FROM tracks t3 WHERE t3.album_id = al.id
+                 AND t3.has_cover = 1 ORDER BY t3.id LIMIT 1) AS sample_cover_path
         FROM albums al
         LEFT JOIN artists ar ON ar.id = al.artist_id
         LEFT JOIN tracks t ON t.album_id = al.id
@@ -167,19 +239,37 @@ def _album_rows(library_id: int | None) -> list:
     return get_db().execute(sql, params).fetchall()
 
 
-def _decorate_albums(rows, root: Path | None) -> list[dict]:
+def _decorate_albums(rows, root: Path | None, mode: str | None = None) -> list[dict]:
+    mode = mode or _current_cover_mode()
     paths = [_album_cover_path(row, root) for row in rows]
     with ThreadPoolExecutor(max_workers=8) as executor:
         infos = list(executor.map(cover_info, paths))
+        embedded = list(
+            executor.map(
+                lambda row: (
+                    embedded_cover_info(row["sample_cover_path"])
+                    if row["track_cover_count"]
+                    else {"exists": False, "side": 0, "kb": 0}
+                ),
+                rows,
+            )
+        )
 
     items = []
-    for row, path, info in zip(rows, paths, infos):
+    for row, path, info, emb in zip(rows, paths, infos, embedded):
         track_count = row["track_count"] or 0
-        # 「已有封面」以标签内嵌封面为准：目录里放着一张 cover.jpg，
-        # 但标签里没有，仍算缺失——否则刷洗会把它当成已有封面直接跳过。
         embedded_count = row["track_cover_count"] or 0
-        has_cover = track_count > 0 and embedded_count >= track_count
+        all_embedded = track_count > 0 and embedded_count >= track_count
         folder_cover = bool(info.get("exists"))
+        # 口径随封面模式走：
+        #   embed  —— 以标签内是否有内嵌封面为准，目录里放着 cover.jpg 也算缺失
+        #   folder —— 只看专辑目录里的 cover.jpg，不管内嵌
+        if mode == "folder":
+            has_cover = folder_cover
+            shown = info if folder_cover else {"side": 0, "kb": 0}
+        else:
+            has_cover = all_embedded
+            shown = emb if all_embedded else {"side": 0, "kb": 0}
         formats = {
             "flac": row["flac_count"] or 0,
             "mp3": row["mp3_count"] or 0,
@@ -190,9 +280,11 @@ def _decorate_albums(rows, root: Path | None) -> list[dict]:
         flags = []
         if track_count and not has_cover:
             flags.append("missing_cover")
-        if folder_cover and 0 < info.get("side", 0) < 600:
+        shown_side = shown.get("side", 0) or 0
+        shown_kb = shown.get("kb", 0) or 0
+        if has_cover and 0 < shown_side < 600:
             flags.append("low_res")
-        if folder_cover and info.get("kb", 0) > 2048:
+        if has_cover and shown_kb > 2048:
             flags.append("oversize")
         if track_count and (row["lyrics_count"] or 0) < track_count:
             flags.append("missing_lyrics")
@@ -218,14 +310,19 @@ def _decorate_albums(rows, root: Path | None) -> list[dict]:
                 "broken_count": row["broken_count"] or 0,
                 "cover": {
                     "exists": has_cover,
+                    "mode": mode,
                     "folder": folder_cover,
+                    "folder_side": info.get("side", 0),
+                    "folder_kb": info.get("kb", 0),
                     "embedded": embedded_count,
-                    "side": info.get("side", 0),
-                    "kb": info.get("kb", 0),
-                    "square": info.get("square", False),
+                    "embedded_side": emb.get("side", 0),
+                    "embedded_kb": emb.get("kb", 0),
+                    "side": shown_side,
+                    "kb": shown_kb,
+                    "square": (info if mode == "folder" else emb).get("square", False),
                     "url": (
-                        f"/api/albums/{row['id']}/cover?v={info.get('mtime', 0)}"
-                        if (has_cover or folder_cover)
+                        f"/api/albums/{row['id']}/cover?v={info.get('mtime') or int(row['updated_at'] or 0)}"
+                        if has_cover
                         else ""
                     ),
                 },
@@ -251,9 +348,10 @@ def _all_track_rows(library_id: int | None) -> list:
 
 def list_albums(library_id: int | None, filter_key: str = "all",
                 query: str = "", sort: str = "artist",
-                page: int = 1, size: int = 24) -> dict:
+                page: int = 1, size: int = 24, mode: str | None = None) -> dict:
     root = get_library_root()
-    items = _decorate_albums(_album_rows(library_id), root)
+    mode = mode or _current_cover_mode()
+    items = _decorate_albums(_album_rows(library_id), root, mode)
     tracks = _all_track_rows(library_id)
 
     # 专辑级「标签不完整」：只要专辑内有一首曲目标签有缺字段就计入，
@@ -344,6 +442,7 @@ def list_albums(library_id: int | None, filter_key: str = "all",
         "items": page_items,
         "summary": _summarize(items),
         "facets": facets,
+        "cover_mode": mode,
     }
 
 
@@ -389,6 +488,11 @@ def list_album_tracks(album_id: int) -> dict:
     )
     tracks = []
     for row in rows:
+        emb = (
+            embedded_cover_info(row["path"])
+            if row["has_cover"]
+            else {"side": 0, "kb": 0}
+        )
         tracks.append(
             {
                 "id": row["id"],
@@ -406,6 +510,8 @@ def list_album_tracks(album_id: int) -> dict:
                 "sample_rate": row["sample_rate"] or 0,
                 "bitrate": row["bitrate"] or 0,
                 "has_cover": bool(row["has_cover"]),
+                "embedded_side": emb.get("side", 0),
+                "embedded_kb": emb.get("kb", 0),
                 "has_lyrics": bool(row["has_lyrics"]),
                 "reasons": track_reasons(row),
             }
@@ -502,12 +608,21 @@ def overview(library_id: int | None) -> dict:
         params,
     ).fetchone()
 
-    albums = _decorate_albums(_album_rows(library_id), get_library_root())
+    mode = _current_cover_mode()
+    albums = _decorate_albums(_album_rows(library_id), get_library_root(), mode)
     cover_sides = [a["cover"]["side"] for a in albums if a["cover"]["exists"] and a["cover"]["side"]]
     with_cover = sum(1 for a in albums if a["cover"]["exists"])
     low_res = sum(1 for a in albums if "low_res" in a["flags"])
     oversize = sum(1 for a in albums if "oversize" in a["flags"])
     missing_cover = sum(1 for a in albums if "missing_cover" in a["flags"])
+
+    # 首页覆盖率统一按「单曲」口径：分母是曲目数，不是专辑数。
+    # 目录封面模式下，一首歌算「有封面」当且仅当它所属专辑目录里有 cover.jpg。
+    if mode == "folder":
+        covered_tracks = sum(a["track_count"] for a in albums if a["cover"]["exists"])
+    else:
+        covered_tracks = row["cover"] or 0
+    coverage = round(covered_tracks * 100.0 / total_tracks, 1) if total_tracks else 0
 
     # 标签完整度用的判据与曲库预览、刷洗预览完全一致（tag_gaps）
     track_rows = _all_track_rows(library_id)
@@ -532,6 +647,8 @@ def overview(library_id: int | None) -> dict:
             "hires": row["hires"] or 0,
             "tags_complete": total_tracks - incomplete_tracks,
             "tags_incomplete": incomplete_tracks,
+            "cover_covered": covered_tracks,
+            "cover_coverage": coverage,
         },
         "albums": {
             "total": len(albums),
@@ -546,6 +663,7 @@ def overview(library_id: int | None) -> dict:
             "total": artist_row["total"] or 0,
             "cover": artist_row["cover"] or 0,
         },
+        "cover_mode": mode,
         "formats": formats,
         "last_scan": get_scan_meta("last_scan") or "",
         "scan": get_scan_status(),
@@ -565,18 +683,35 @@ TRACK_FILTERS = (
 
 def list_tracks(library_id: int | None, filter_key: str = "all",
                 query: str = "", sort: str = "artist",
-                page: int = 1, size: int = 50) -> dict:
+                page: int = 1, size: int = 50, mode: str | None = None) -> dict:
     """单曲口径的曲库列表。
 
     专辑口径会把「没有归属专辑」的曲目（扫描时 pending / 匹配不到专辑）整批藏起来，
     所以这里以 tracks 表为起点，任何曲目都能出现在列表里，并带 album_id 供前端跳转。
+
+    封面口径随模式走：内嵌模式看 has_cover（标签内），目录模式看所属专辑目录
+    是否有 cover.jpg——两种模式的「缺失封面」数量本来就不同。
     """
     rows = _all_track_rows(library_id)
+    mode = mode or _current_cover_mode()
+    folder_cover: dict[int, bool] = {}
+    if mode == "folder":
+        root = get_library_root()
+        for album_row in _album_rows(library_id):
+            folder_cover[album_row["id"]] = bool(
+                cover_info(_album_cover_path(album_row, root)).get("exists")
+            )
 
     items = []
     for row in rows:
         gaps = tag_gaps(row)
         album_id = row["album_id"]
+        embedded = bool(row["has_cover"])
+        if mode == "folder":
+            has_cover = bool(folder_cover.get(album_id)) if album_id else False
+        else:
+            has_cover = embedded
+        emb_info = embedded_cover_info(row["path"]) if embedded else {"side": 0, "kb": 0}
         items.append(
             {
                 "id": row["id"],
@@ -591,7 +726,11 @@ def list_tracks(library_id: int | None, filter_key: str = "all",
                 "size": row["size"] or 0,
                 "bitrate": row["bitrate"] or 0,
                 "sample_rate": row["sample_rate"] or 0,
-                "has_cover": bool(row["has_cover"]),
+                "has_cover": has_cover,
+                "embedded_cover": embedded,
+                "embedded_side": emb_info.get("side", 0),
+                "embedded_kb": emb_info.get("kb", 0),
+                "cover_mode": mode,
                 "has_lyrics": bool(row["has_lyrics"]),
                 "pending": bool(row["pending"]),
                 "failed": bool(row["scrape_failed"]),
@@ -668,4 +807,5 @@ def list_tracks(library_id: int | None, filter_key: str = "all",
         "facets": facets,
         "items": items[start : start + size],
         "mode": "tracks",
+        "cover_mode": mode,
     }

@@ -30,9 +30,16 @@
   const SCOPES = [
     { key: "all", label: "全部曲库", desc: "对整库执行所选动作" },
     { key: "filter", label: "当前筛选结果", desc: "沿用曲库预览中的筛选条件" },
-    { key: "selection", label: "已选专辑", desc: "曲库预览中勾选的专辑" },
+    { key: "selection", label: "已选队列", desc: "曲库预览中勾选的专辑或单曲" },
     { key: "abnormal", label: "异常歌曲", desc: "标签缺失或刮削失败的曲目" },
     { key: "external", label: "库外单文件", desc: "不入库，直接处理单个音频文件" },
+  ];
+
+  // 顶部「处理范围」开关：默认三项全开；点灭封面后，封面相关动作与参数整块隐藏
+  const SEGMENTS = [
+    { key: "cover", label: "封面" },
+    { key: "lyrics", label: "歌词" },
+    { key: "tags", label: "其他必要元数据" },
   ];
 
   const EXT_ACTIONS = [
@@ -51,6 +58,8 @@
   let runningJob = null;
   let pollTimer = null;
   let draft = null;
+  // 上一次任务的「跳过 / 异常」两组曲目，供队列抽屉使用
+  let lastQueues = { skipped: [], failed: [] };
   let paramsDirty = false;
   let structure = null;
   let structureChecking = false;
@@ -58,6 +67,28 @@
   const SOURCE_LABELS = { apple: "Apple Music", qq: "QQ音乐", cloud: "网易云音乐", kugou: "酷狗音乐" };
 
   const wash = () => window.TT.state.wash;
+
+  // 处理范围开关（封面 / 歌词 / 其他元数据），存在 TT.state.wash.segments 里
+  function segOn(key) {
+    const segs = wash().segments || (wash().segments = {});
+    return segs[key] !== false;
+  }
+
+  function rangeBarHtml(scopeWord) {
+    return `<section class="panel range-bar">
+      <div class="panel-head">
+        <div class="panel-title">${icon("check")}${scopeWord}范围</div>
+        <span class="panel-sub">关掉的类别整块隐藏，不参与本次${scopeWord}</span>
+      </div>
+      <div class="panel-body" style="padding-top:2px">
+        <div class="seg cover-action-seg" id="range-seg">
+          ${SEGMENTS.map(
+            (s) => `<button type="button" data-range="${s.key}" class="${segOn(s.key) ? "is-active accent" : ""}">${s.label}</button>`
+          ).join("")}
+        </div>
+      </div>
+    </section>`;
+  }
 
   function wseg(field, value, options, suffix) {
     return `<div class="seg">${options
@@ -145,16 +176,17 @@
   function coverActionsPanel() {
     const active = currentCoverAction();
     const blocked = coverBlockedNow();
+    const withCover = segOn("cover");
     return `<section class="panel">
       <div class="panel-head">
-        <div class="panel-title">${icon("wash")}刷洗内容</div>
-        <span class="panel-sub">封面动作为单选，其余可多选</span>
+        <div class="panel-title">${icon("wash")}刷洗规则</div>
+        <span class="panel-sub">${withCover ? "封面动作为单选，其余可多选" : "本次不处理封面"}</span>
       </div>
       <div class="panel-body" style="padding-top:4px">
         ${blocked
           ? `<div class="cover-mode-alert" style="margin-bottom:10px">目录结构不规范：本次刷洗不拉取、也不写入封面，只处理封面以外的元数据。完成后可执行「曲库目录结构整理」，再按目录封面模式补封面。</div>`
           : ""}
-        <div class="label" style="margin-bottom:8px">封面动作</div>
+        ${withCover ? `<div class="label" style="margin-bottom:8px">封面动作</div>
         <div class="seg cover-action-seg">
           ${COVER_ACTIONS.map(
             (a) => `<button type="button" data-cover-action="${a.key}"
@@ -163,8 +195,8 @@
         </div>
         <div class="hint" style="margin:8px 0 14px">
           ${esc((COVER_ACTIONS.find((a) => a.key === (blocked ? "none" : active)) || {}).hint || "")}
-        </div>
-        ${OTHER_ACTIONS.map((action) => {
+        </div>` : ""}
+        ${OTHER_ACTIONS.filter((action) => withCover || action.key !== "cover_compress").map((action) => {
           const disabled = blocked && action.key === "cover_compress";
           return `<label class="checkline" ${disabled ? 'style="opacity:.45"' : ""}>
             <input type="checkbox" data-action="${action.key}" ${wash().actions[action.key] ? "checked" : ""} ${disabled ? "disabled" : ""}>
@@ -179,6 +211,7 @@
     if (!draft) return "";
     const wc = draft.cover;
     const wt = draft.tags;
+    const withCover = segOn("cover");
     return `
       <section class="panel">
         <div class="panel-head">
@@ -186,6 +219,7 @@
           <span class="panel-sub">仅作用于手动刷洗与库外单文件，不联动刮削中心</span>
         </div>
         <div class="panel-body">
+          ${withCover ? `
           ${wrow("封面目标分辨率", "低于该分辨率的封面才会升级；选「最高」则按音源可拉取的最高画质重取，只在比现有封面更清晰时写入。写库前统一压缩到该分辨率。",
             wseg("cover.min_side", wc.min_side, [
               { label: "600", value: 600 }, { label: "800", value: 800 },
@@ -207,6 +241,7 @@
           </div>
           ${wrow("只接受接近正方形的封面", "宽高比在 0.9～1.1 之间才写入，避免拉伸或留白。",
             wswitch("cover.require_square", wc.require_square))}
+          ` : `<div class="hint">本次不处理封面，封面相关参数已隐藏。</div>`}
         </div>
       </section>
 
@@ -216,6 +251,7 @@
           <span class="panel-sub">刷洗时对标签的规范化动作</span>
         </div>
         <div class="panel-body">
+          ${segOn("tags") ? `
           ${wrow("补齐缺失字段", "只填写为空的标题、艺术家、专辑等字段，不覆盖已有内容。",
             wswitch("tags.fill_missing", wt.fill_missing))}
           ${wrow("清理空白与全角字符", "统一全角/半角、去除零宽字符与多余空格。",
@@ -231,8 +267,9 @@
             wswitch("tags.strip_junk_suffix", wt.strip_junk_suffix))}
           ${wrow("自动补全音轨号", "从文件名开头的序号推断音轨号，便于按顺序整理。",
             wswitch("tags.auto_track_number", wt.auto_track_number))}
-          ${wrow("覆盖已有歌词", "关闭时只补缺失歌词；开启会用音源歌词替换本地已有内容，谨慎使用。",
-            wswitch("lyrics.overwrite", draft.lyrics.overwrite))}
+          ` : `<div class="hint">本次不处理其他元数据，标签规则已隐藏。</div>`}
+          ${segOn("lyrics") ? wrow("覆盖已有歌词", "关闭时只补缺失歌词；开启会用音源歌词替换本地已有内容，谨慎使用。",
+            wswitch("lyrics.overwrite", draft.lyrics.overwrite)) : `<div class="hint">本次不处理歌词。</div>`}
         </div>
       </section>
 
@@ -315,29 +352,67 @@
       </section>`;
   }
 
+  // 范围卡片的副标题：缺封面这几个字必须跟着「内嵌 / 目录」和单曲 / 专辑口径走
+  function filterScopeLabel() {
+    const lib = window.TT.state.library || {};
+    const trackMode = lib.mode === "tracks";
+    const key = (trackMode ? lib.trackFilter : lib.filter) || "all";
+    if (key === "missing_cover") {
+      const coverMode = (window.TT.state.settings && window.TT.state.settings.cover
+        && window.TT.state.settings.cover.cover_mode) || "embed";
+      return `缺失${coverMode === "folder" ? "目录" : "内嵌"}封面 · ${trackMode ? "单曲" : "专辑"}`;
+    }
+    return FILTER_LABELS[key] || "当前筛选";
+  }
+
   function scopePayload() {
     const scope = wash().scope;
     const lib = window.TT.state.library;
     if (scope === "all") return { mode: "all" };
     if (scope === "abnormal") return { mode: "abnormal" };
-    if (scope === "filter") return { mode: "filter", filter: lib.filter || "all" };
-    return { mode: "albums", album_ids: Array.from(lib.selection) };
+    if (scope === "filter") {
+      const trackMode = lib.mode === "tracks";
+      return {
+        mode: "filter",
+        filter: (trackMode ? lib.trackFilter : lib.filter) || "all",
+        track_mode: trackMode,
+      };
+    }
+    // 队列来自「曲库预览」的勾选：可能是专辑，也可能是单曲
+    const ids = (lib.queue && lib.queue.length ? lib.queue : Array.from(lib.selection || []));
+    if ((lib.queueMode || "albums") === "tracks") {
+      return { mode: "tracks", track_ids: ids };
+    }
+    return { mode: "albums", album_ids: ids };
   }
 
   function scopeLabel() {
     const scope = wash().scope;
-    if (scope === "filter") return FILTER_LABELS[window.TT.state.library.filter] || "当前筛选";
-    if (scope === "selection") return `已选 ${window.TT.state.library.selection.size} 张专辑`;
+    const lib = window.TT.state.library;
+    if (scope === "filter") {
+      return filterScopeLabel();
+    }
+    if (scope === "selection") {
+      const ids = (lib.queue && lib.queue.length ? lib.queue : Array.from(lib.selection || []));
+      return (lib.queueMode || "albums") === "tracks"
+        ? `已选 ${ids.length} 首单曲`
+        : `已选 ${ids.length} 张专辑`;
+    }
     const found = SCOPES.find((s) => s.key === scope);
     return found ? found.label : scope;
   }
 
   function body() {
     const selectionCount = window.TT.state.library.selection.size;
+    const queueCount = (window.TT.state.library.queue || []).length;
+    const queueMode = window.TT.state.library.queueMode || "albums";
+    const selectionTotal = selectionCount || queueCount;
+    const running = !!runningJob && runningJob.status === "running";
     return `
       <div class="setting-layout">
         <div class="settings-stack">
-          ${wash().scope === "external" ? "" : coverModePanel()}
+          ${rangeBarHtml("刷洗")}
+          ${wash().scope === "external" || !segOn("cover") ? "" : coverModePanel()}
           <section class="panel">
             <div class="panel-head">
               <div class="panel-title">${icon("disc")}刷洗范围</div>
@@ -346,10 +421,13 @@
             <div class="panel-body">
               <div class="scope-grid">
                 ${SCOPES.map((s) => {
-                  const disabled = s.key === "selection" && selectionCount === 0;
+                  const disabled = s.key === "selection" && selectionTotal === 0;
+                  const label = s.key === "selection" && selectionTotal
+                    ? `${queueMode === "tracks" ? "已选队列" : "已选队列"} · ${selectionTotal} ${queueMode === "tracks" ? "首" : "张"}`
+                    : s.label;
                   return `<button class="scope-card ${wash().scope === s.key ? "is-active" : ""}" data-scope="${s.key}" ${disabled ? "disabled style='opacity:.45;cursor:not-allowed'" : ""}>
-                    <strong>${s.label}${s.key === "selection" && selectionCount ? ` · ${selectionCount}` : ""}</strong>
-                    <span>${s.key === "filter" ? esc(FILTER_LABELS[window.TT.state.library.filter] || s.desc) : s.desc}</span>
+                    <strong>${label}</strong>
+                    <span>${s.key === "filter" ? esc(filterScopeLabel()) : s.desc}</span>
                   </button>`;
                 }).join("")}
               </div>
@@ -369,9 +447,24 @@
         </div>
 
         <aside class="side-card">
+          <section class="panel" id="progress-panel" ${runningJob ? "" : "hidden"}>
+            <div class="panel-head"><div class="panel-title">${icon("tasks")}任务进度</div></div>
+            <div class="panel-body">
+              <div id="progress-body"></div>
+            </div>
+          </section>
+
+          <section class="panel" id="queue-panel" hidden>
+            <div class="panel-head"><div class="panel-title">${icon("alert")}结果队列</div></div>
+            <div class="panel-body" id="queue-body"></div>
+          </section>
+
           ${wash().scope === "external" ? "" : `
-          <section class="panel">
-            <div class="panel-head"><div class="panel-title">${icon("search")}执行预览</div></div>
+          <section class="panel" id="preview-panel" ${running ? "hidden" : ""}>
+            <div class="panel-head">
+              <div class="panel-title">${icon("search")}执行预览</div>
+              ${runningJob ? "" : `<span class="panel-sub">生成后才可开始</span>`}
+            </div>
             <div class="panel-body">
               <div id="preview-box" class="preview-box">
                 <div class="muted" style="font-size:12px">点击「生成预览」查看受影响范围与待处理条目。</div>
@@ -380,16 +473,9 @@
                 <button class="btn ghost" id="wash-preview" style="flex:1">生成预览</button>
                 <button class="btn primary" id="wash-run" style="flex:1" disabled>${icon("play")}开始刷洗</button>
               </div>
-              <div class="hint" style="margin-top:10px">刷洗在后台执行，可随时关闭页面，进度会保留在「任务与日志」。</div>
+              <div class="hint" style="margin-top:10px">刷洗在后台执行，执行期间这里会自动折叠，进度面板固定在最上方。</div>
             </div>
           </section>`}
-
-          <section class="panel" id="progress-panel" ${runningJob ? "" : "hidden"}>
-            <div class="panel-head"><div class="panel-title">${icon("tasks")}任务进度</div></div>
-            <div class="panel-body">
-              <div id="progress-body"></div>
-            </div>
-          </section>
 
           <section class="panel">
             <div class="panel-head"><div class="panel-title">${icon("image")}刷洗参数摘要</div></div>
@@ -403,9 +489,10 @@
     const box = $("#norm-box");
     if (!box || !draft) return;
     box.innerHTML = `
+      ${segOn("cover") ? `
       <div class="summary-item"><span class="muted">封面目标分辨率</span><b style="font-size:13px">${Number(draft.cover.min_side) === 0 ? "最高" : `${draft.cover.min_side} px`}</b></div>
       <div class="summary-item"><span class="muted">封面体积上限</span><b style="font-size:13px">${Number(draft.cover.max_kb) === 0 ? "不限制" : fmtBytes(draft.cover.max_kb * 1024)}</b></div>
-      <div class="summary-item"><span class="muted">封面压缩</span><b style="font-size:13px">${Number(draft.cover.min_side) === 0 ? "不压缩（音源原图）" : `≤ ${draft.cover.min_side} px`}</b></div>
+      <div class="summary-item"><span class="muted">封面压缩</span><b style="font-size:13px">${Number(draft.cover.min_side) === 0 ? "不压缩（音源原图）" : `≤ ${draft.cover.min_side} px`}</b></div>` : `<div class="summary-item"><span class="muted">封面</span><b style="font-size:13px">本次不处理</b></div>`}
       <div class="summary-item"><span class="muted">音源顺序</span><b style="font-size:13px">${draft.sources.map((s) => (SOURCE_LABELS[s] || s).replace("音乐", "")).join(" › ")}</b></div>
       <div class="summary-item"><span class="muted">歌词覆盖</span><b style="font-size:13px">${draft.lyrics.overwrite ? "允许覆盖" : "仅补缺失"}</b></div>
       <div class="hint" style="margin-top:10px">以上参数只影响手动刷洗与库外单文件；自动监视沿用「刮削中心」的设置。</div>`;
@@ -498,6 +585,96 @@
     if (ok) window.App.go("organize");
   }
 
+  function paintQueues(detail) {
+    const panel = $("#queue-panel");
+    const box = $("#queue-body");
+    if (!panel || !box) return;
+    const skipped = (detail && detail.skipped_tracks) || [];
+    const failed = (detail && detail.failed_tracks) || [];
+    if (!skipped.length && !failed.length) {
+      panel.hidden = true;
+      lastQueues = { skipped: [], failed: [] };
+      return;
+    }
+    lastQueues = { skipped, failed };
+    panel.hidden = false;
+    box.innerHTML = `
+      <div class="list-row" style="align-items:center">
+        <div><div style="font-size:12.5px">跳过</div><div class="muted" style="font-size:11px">按当前规则无需改动</div></div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="tag">${fmtNum(skipped.length)} 首</span>
+          <button class="btn sm ghost" data-queue="skipped" ${skipped.length ? "" : "disabled"}>查看</button>
+        </div>
+      </div>
+      <div class="list-row" style="align-items:center">
+        <div><div style="font-size:12.5px">异常</div><div class="muted" style="font-size:11px">写入失败或标签处理报错</div></div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="tag ${failed.length ? "bad" : ""}">${fmtNum(failed.length)} 首</span>
+          <button class="btn sm ghost" data-queue="failed" ${failed.length ? "" : "disabled"}>查看</button>
+        </div>
+      </div>
+      <div class="hint" style="margin-top:8px">进队列可以逐首手动刮削，或把队列当作刷洗范围再跑一遍。</div>`;
+    box.querySelectorAll("[data-queue]").forEach((btn) => {
+      btn.addEventListener("click", () => openQueueDrawer(btn.dataset.queue));
+    });
+  }
+
+  function openQueueDrawer(kind) {
+    const items = (lastQueues[kind] || []).slice();
+    if (!items.length) return;
+    const title = kind === "failed" ? "异常队列" : "跳过队列";
+    const rows = items
+      .map(
+        (item) => `
+        <tr>
+          <td class="strong" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.title || item.filename || "—")}</td>
+          <td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.album || "—")}</td>
+          <td class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.reason || "—")}</td>
+          <td style="width:190px;white-space:nowrap">
+            <button class="btn sm ghost" data-q-manual="${item.id}">手动刮削</button>
+            <button class="btn sm ghost" data-q-wash="${item.id}">单曲刷洗</button>
+          </td>
+        </tr>`
+      )
+      .join("");
+    window.TT.openDrawer(
+      title,
+      `共 ${fmtNum(items.length)} 首，可逐首处理`,
+      `<div class="table-wrap"><table class="table">
+        <thead><tr><th>曲目</th><th>专辑</th><th>原因</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>`,
+      `<button class="btn ghost" data-act="close">关闭</button>
+       <button class="btn primary" data-act="queue-all">整队加入刷洗范围</button>`
+    );
+    $("#drawer-foot [data-act='close']").addEventListener("click", window.TT.closeDrawer);
+    $("#drawer-foot [data-act='queue-all']").addEventListener("click", () => {
+      useTrackQueue(items.map((item) => item.id));
+      window.TT.closeDrawer();
+    });
+    $("#drawer-body").querySelectorAll("[data-q-manual]").forEach((btn) => {
+      btn.addEventListener("click", () => window.TT.openManualScrape(Number(btn.dataset.qManual)));
+    });
+    $("#drawer-body").querySelectorAll("[data-q-wash]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        useTrackQueue([Number(btn.dataset.qWash)]);
+        window.TT.closeDrawer();
+      });
+    });
+  }
+
+  // 把一串单曲 id 变成「已选队列」，回到刷洗页后可直接预览/开始
+  function useTrackQueue(ids) {
+    const lib = window.TT.state.library;
+    lib.queue = ids;
+    lib.queueMode = "tracks";
+    lib.selection = new Set();
+    lib.selectionTracks = new Set(ids);
+    wash().scope = "selection";
+    repaint();
+    toast(`已把 ${ids.length} 首放入刷洗范围`, "ok");
+  }
+
   function renderProgress(job) {
     if (!job) return;
     runningJob = job;
@@ -505,6 +682,9 @@
     const bodyNode = $("#progress-body");
     if (!panel || !bodyNode) return;
     panel.hidden = false;
+    // 执行中折叠「执行预览」，把进度面板留在最上方
+    const previewPanel = $("#preview-panel");
+    if (previewPanel) previewPanel.hidden = job.status === "running";
     window.TT.paintJobPanel(bodyNode, job, {
       onCancel: async (j) => {
         try {
@@ -516,6 +696,7 @@
       },
       onTasks: () => window.App.go("tasks"),
     });
+    paintQueues(job.detail || {});
   }
 
   function watchJob(jobId) {
@@ -542,6 +723,13 @@
 
   function effectiveActions() {
     const actions = { ...wash().actions };
+    if (!segOn("cover")) {
+      ["cover_missing", "cover_upgrade", "cover_compress", "cover_force"].forEach((key) => {
+        actions[key] = false;
+      });
+    }
+    if (!segOn("tags")) actions.tags = false;
+    if (!segOn("lyrics")) actions.lyrics = false;
     if (coverBlockedNow()) {
       ["cover_missing", "cover_upgrade", "cover_compress", "cover_force"].forEach((key) => {
         actions[key] = false;
@@ -553,7 +741,7 @@
 
   async function generatePreview() {
     const actions = effectiveActions();
-    if (!Object.values(actions).some(Boolean)) return toast("请至少选择一项刷洗内容", "warn");
+    if (!Object.values(actions).some(Boolean)) return toast("请至少打开一项处理范围，并选择对应规则", "warn");
     try {
       const resp = await api("/api/studio/wash/preview", {
         method: "POST",
@@ -721,6 +909,8 @@
     paintPreview();
     renderNorm();
     syncWashCoverInterlock();
+    // 重绘后把上次任务的队列面板恢复出来（执行中不显示，避免和进度面板抢位置）
+    if (!runningJob || runningJob.status !== "running") paintQueues(lastQueues);
   }
 
   function syncWashSeg(field, value) {
@@ -755,6 +945,7 @@
       const valid = SCOPES.some((s) => s.key === params.scope);
       if (valid) wash().scope = params.scope;
     }
+    wash().segments = wash().segments || { cover: true, lyrics: true, tags: true };
     // 首次进入先取设置，刷洗参数独立于刮削中心
     if (!window.TT.state.settings) {
       try {
@@ -773,6 +964,19 @@
     if (draft && (draft.cover.cover_mode || "embed") === "folder") refreshStructure(true);
 
     root.addEventListener("click", async (event) => {
+      const rangeBtn = event.target.closest("[data-range]");
+      if (rangeBtn) {
+        const key = rangeBtn.dataset.range;
+        const segs = wash().segments || (wash().segments = {});
+        segs[key] = segs[key] === false;
+        if (key === "cover" && segs[key] === false) {
+          // 关掉封面时把封面动作复位，避免预览时又冒出来
+          setCoverAction("none");
+        }
+        preview = null;
+        repaint();
+        return;
+      }
       const scopeBtn = event.target.closest("[data-scope]");
       if (scopeBtn && !scopeBtn.disabled) {
         wash().scope = scopeBtn.dataset.scope;

@@ -186,10 +186,25 @@ def resolve_scope(scope: dict, library_id: int | None) -> tuple[list, list]:
         return albums, tracks
 
     if mode == "filter":
-        from services.studio_queries import list_albums
+        from services.studio_queries import list_albums, list_tracks
 
         filter_key = scope.get("filter") or "all"
-        # list_albums 的 size 是分页保护（上限 120），直接传 100000 只会拿到
+        # 曲库预览在「单曲」视图里筛选时，范围也必须按单曲算：
+        # 例如「缺失封面」在目录口径下按专辑 cover.jpg 判，不许退回专辑口径。
+        if scope.get("track_mode"):
+            ids = []
+            page = 1
+            while True:
+                result = list_tracks(library_id, filter_key=filter_key, size=200, page=page)
+                ids.extend(item["id"] for item in result["items"])
+                if page >= result.get("pages", 1):
+                    break
+                page += 1
+            tracks = get_tracks_by_ids(ids, library_id=library_id) if ids else []
+            album_ids = sorted({t["album_id"] for t in tracks if t["album_id"]})
+            return _albums_by_ids(album_ids), list(tracks)
+
+        # 专辑口径：list_albums 的 size 是分页保护（上限 120），直接传 100000 只会拿到
         # 第一页，导致「700 首缺封面」只算成 104 首。这里按页取全量。
         ids = []
         page = 1
@@ -907,6 +922,27 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
         job.set_message("没有需要刷洗的内容")
         return {"message": "没有需要刷洗的内容"}
 
+    skipped_tracks: list[dict] = []
+    failed_tracks: list[dict] = []
+    tracks_by_album: dict[int, list[dict]] = {}
+    for track in tracks:
+        if track["album_id"]:
+            tracks_by_album.setdefault(track["album_id"], []).append(track)
+
+    def _remember(bucket: list[dict], track: dict, reason: str) -> None:
+        # 只留够用的排查信息，避免 job.detail 膨胀
+        if len(bucket) >= 500:
+            return
+        bucket.append(
+            {
+                "id": track["id"],
+                "filename": track.get("filename"),
+                "title": track.get("title"),
+                "album": track.get("album"),
+                "reason": (reason or "")[:120],
+            }
+        )
+
     for index, (album, action) in enumerate(cover_targets, start=1):
         if job.cancel_event.is_set():
             break
@@ -924,6 +960,8 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
         except Exception as exc:  # noqa: BLE001
             job.bump("failed")
             job.log(f"封面处理失败：{album['title']} - {exc}", level="error")
+            for track in tracks_by_album.get(album["id"], []):
+                _remember(failed_tracks, track, f"专辑封面处理失败：{exc}")
         finally:
             job.bump("processed")
             commit()
@@ -935,14 +973,17 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
             result = process_track_metadata(track, actions, settings)
             if result.get("error"):
                 job.bump("failed")
+                _remember(failed_tracks, track, result["error"])
                 job.log(f"标签处理失败：{track['filename']} - {result['error']}", level="error")
             elif result.get("changed"):
                 job.bump("succeeded")
                 job.log(f"[曲目 {index}/{len(track_targets)}] {track['filename']}：{result.get('message')}")
             else:
                 job.bump("skipped")
+                _remember(skipped_tracks, track, result.get("message") or "无需改动")
         except Exception as exc:  # noqa: BLE001
             job.bump("failed")
+            _remember(failed_tracks, track, str(exc))
             job.log(f"曲目处理失败：{track['filename']} - {exc}", level="error")
         finally:
             job.bump("processed")
@@ -1002,7 +1043,13 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
             job.detail["cover_skipped"] = blocked
             job.detail["suggest_organize"] = True
     # run_job 会用返回值整体替换 job.detail，所以体积对比要带回去
-    detail = {"message": summary, "cover_blocked": blocked}
+    detail = {
+        "message": summary,
+        "cover_blocked": blocked,
+        # 供前端「跳过 / 异常」两个队列使用：队列里可以直接挑单曲手动刮削或再刷一次
+        "skipped_tracks": skipped_tracks,
+        "failed_tracks": failed_tracks,
+    }
     for key in ("bytes_before", "bytes_after", "bytes_delta", "bytes_files",
                 "bytes_measure_seconds", "cover_skipped", "suggest_organize"):
         if key in job.detail:

@@ -3027,7 +3027,7 @@ def api_scrape_source(track_id: int):
 
     data = request.get_json(silent=True) or {}
     source = data.get("source", "")
-    if source not in ("cloud", "qq", "kugou"):
+    if source not in ("apple", "cloud", "qq", "kugou"):
         return jsonify({"ok": False, "error": "无效的音乐源"}), 400
 
     current_meta = {

@@ -330,6 +330,15 @@ def api_scrape_run():
         "tags": bool(settings["tags"].get("fill_missing")),
         "lyrics": bool(settings["lyrics"].get("fill_missing")),
     }
+    # 顶部「处理范围」：关掉的类别本次不处理（封面/歌词/其他元数据）
+    segments = payload.get("segments") or {}
+    if segments.get("cover") is False:
+        for key in ("cover_missing", "cover_upgrade", "cover_compress"):
+            actions[key] = False
+    if segments.get("lyrics") is False:
+        actions["lyrics"] = False
+    if segments.get("tags") is False:
+        actions["tags"] = False
     if job_service.is_type_running("wash"):
         return (
             jsonify({"ok": False, "message": "已有刷洗任务正在运行，请稍后再试"}),

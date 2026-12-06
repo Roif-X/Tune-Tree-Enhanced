@@ -48,7 +48,7 @@
     const tracks = data.tracks;
     const albums = data.albums;
     const artists = data.artists;
-    const coverPct = tracks.total ? (tracks.cover / tracks.total) * 100 : 0;
+    const coverPct = tracks.total ? (tracks.cover_covered / tracks.total) * 100 : 0;
     const lyricPct = tracks.total ? (tracks.lyrics / tracks.total) * 100 : 0;
 
     const formatRows = data.formats
@@ -96,13 +96,14 @@
           meta: `<span class="tag">${fmtNum(albums.total)} 张专辑</span><span class="tag">${fmtNum(artists.total)} 位艺术家</span>`,
         })}
         ${kpiCard({
-          label: "封面覆盖",
+          label: `封面覆盖（按单曲）`,
           icon: "image",
           kpi: "cover",
-          value: fmtPercent(tracks.cover, tracks.total),
-          unit: `${fmtNum(tracks.cover)} 首`,
-          meta: `<span class="muted">专辑封面 ${fmtNum(albums.with_cover)} / ${fmtNum(albums.total)} 张</span>`,
+          value: fmtPercent(tracks.cover_covered, tracks.total),
+          unit: `${fmtNum(tracks.cover_covered)} 首`,
+          meta: `<span class="muted">当前口径：${data.cover_mode === "folder" ? "目录封面" : "内嵌封面"} · 专辑侧 ${fmtNum(albums.with_cover)} / ${fmtNum(albums.total)} 张</span>`,
           meter: coverPct,
+          onclick: "kpi-cover",
         })}
         ${kpiCard({
           label: "歌词覆盖",
@@ -180,6 +181,17 @@
     `;
 
     $("#kpi-abnormal").addEventListener("click", openAbnormalDrawer);
+    const coverKpi = $("#kpi-cover");
+    if (coverKpi) {
+      // 统计口径是单曲，跳转也落到「曲库预览 → 单曲」，并按缺失封面筛选
+      coverKpi.addEventListener("click", () => {
+        const missing = tracks.cover_covered < tracks.total;
+        window.App.go("library", {
+          mode: "tracks",
+          filter: missing ? "missing_cover" : "all",
+        });
+      });
+    }
     $("#goto-scrape").addEventListener("click", () => window.App.go("scrape"));
     $("#goto-tasks").addEventListener("click", () => window.App.go("tasks"));
     $("#quick-scrape").addEventListener("click", () => window.App.go("scrape"));

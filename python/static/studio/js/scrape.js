@@ -13,11 +13,31 @@
     ? "音源可拉取的最高分辨率。"
     : "优先按该分辨率取图；音源没有该档位时自动向下顺延，不会因为缺档拿不到封面。常规推荐 1000 像素，收藏级可用 1200 以上。");
   const SCOPE_OPTIONS = [
-    { key: "missing_cover", label: "缺失封面的专辑", desc: "只处理没有 cover.jpg 的专辑" },
+    { key: "missing_cover", label: "缺失封面的专辑", desc: "只处理当前封面口径下缺封面的专辑" },
     { key: "missing_lyrics", label: "缺失歌词的专辑", desc: "补齐未写入歌词的曲目" },
     { key: "abnormal", label: "异常歌曲", desc: "缺标题 / 艺术家 / 专辑或刮削失败" },
     { key: "all", label: "全部曲库", desc: "按规范逐张检查（耗时较长）" },
   ];
+
+  // 下拉里的封面文字跟着「内嵌 / 目录」口径变化，避免在目录模式下写「内嵌缺失」
+  function scopeOptions() {
+    const mode = (draft && draft.cover && draft.cover.cover_mode)
+      || (window.TT.state.settings && window.TT.state.settings.cover
+        && window.TT.state.settings.cover.cover_mode)
+      || "embed";
+    const side = mode === "folder" ? "目录封面" : "内嵌封面";
+    return SCOPE_OPTIONS.map((opt) =>
+      opt.key === "missing_cover"
+        ? {
+            ...opt,
+            label: `缺失${side}的专辑`,
+            desc: mode === "folder"
+              ? "只处理专辑目录里没有 cover.jpg 的专辑（忽略内嵌封面）"
+              : "只处理标签中没有内嵌封面的曲目对应的专辑",
+          }
+        : opt
+    );
+  }
 
   function seg(field, value, options, suffix) {
     return `<div class="seg">${options
@@ -47,6 +67,32 @@
     </div>`;
   }
 
+  function scrapeSegOn(key) {
+    const state = window.TT.state;
+    state.scrape = state.scrape || {};
+    const segs = state.scrape.segments || (state.scrape.segments = {});
+    return segs[key] !== false;
+  }
+
+  function rangeBar() {
+    const items = [
+      { key: "cover", label: "封面" },
+      { key: "lyrics", label: "歌词" },
+      { key: "tags", label: "其他必要元数据" },
+    ];
+    return `<section class="panel range-bar">
+      <div class="panel-head">
+        <div class="panel-title">${icon("check")}刮削范围</div>
+        <span class="panel-sub">关掉的类别整块隐藏，本次刮削不处理</span>
+      </div>
+      <div class="panel-body" style="padding-top:2px">
+        <div class="seg cover-action-seg" id="range-seg">
+          ${items.map((i) => `<button type="button" data-range="${i.key}" class="${scrapeSegOn(i.key) ? "is-active accent" : ""}">${i.label}</button>`).join("")}
+        </div>
+      </div>
+    </section>`;
+  }
+
   function body() {
     const cover = draft.cover;
     const tags = draft.tags;
@@ -56,7 +102,8 @@
     return `
       <div class="setting-layout">
         <div class="settings-stack">
-          <section class="panel">
+          ${rangeBar()}
+          ${scrapeSegOn("cover") ? `<section class="panel">
             <div class="panel-head">
               <div class="panel-title">${icon("image")}封面规范</div>
               <span class="panel-sub">影响刮削与刷洗时的封面取舍</span>
@@ -88,7 +135,7 @@
               ${row("覆盖已有更清晰的封面", "开启后，抓到的封面会直接覆盖现有封面，即使现有封面比它更清晰也被替换，画质可能变差；默认关闭，自动监视不会改动已有封面。",
                 switchHtml("cover.overwrite_clearer", cover.overwrite_clearer))}
             </div>
-          </section>
+          </section>` : `<section class="panel"><div class="panel-head"><div class="panel-title">${icon("image")}封面规范</div></div><div class="panel-body"><div class="hint">本次刮削不处理封面，封面规范已隐藏。</div></div></section>`}
 
           <section class="panel">
             <div class="panel-head">
@@ -194,10 +241,10 @@
               <label class="field" style="margin-bottom:12px">
                 <span style="font-size:11.5px;color:var(--text-3)">处理范围</span>
                 <select class="select" id="scrape-scope" style="width:100%;height:36px">
-                  ${SCOPE_OPTIONS.map((o) => `<option value="${o.key}">${o.label}</option>`).join("")}
+                  ${scopeOptions().map((o) => `<option value="${o.key}">${o.label}</option>`).join("")}
                 </select>
               </label>
-              <div class="hint" id="scope-hint" style="margin-bottom:14px">${SCOPE_OPTIONS[0].desc}</div>
+              <div class="hint" id="scope-hint" style="margin-bottom:14px">${scopeOptions()[0].desc}</div>
               <button class="btn primary block" id="scrape-start">${icon("scrape")}按当前规范刮削</button>
               <div class="summary-item" style="margin-top:16px"><span class="muted">封面标准</span><b style="font-size:13px" id="sum-min-side">${Number(draft.cover.min_side) === 0 ? "首选 最高" : `首选 ${draft.cover.min_side}px`}</b></div>
               <div class="summary-item"><span class="muted">体积上限</span><b style="font-size:13px" id="sum-max-kb">${Number(draft.cover.max_kb) === 0 ? "不限制" : fmtBytes(draft.cover.max_kb * 1024)}</b></div>
@@ -419,6 +466,15 @@
 
       if (event.target.closest("#settings-save")) return save();
 
+      const rangeBtn = event.target.closest("[data-range]");
+      if (rangeBtn) {
+        const key = rangeBtn.dataset.range;
+        const segs = window.TT.state.scrape.segments || (window.TT.state.scrape.segments = {});
+        segs[key] = segs[key] === false;
+        paint();
+        return;
+      }
+
       if (event.target.closest("#settings-reset")) {
         const ok = await window.TT.confirm("恢复默认设置", "将把封面规范、歌词标签、音源顺序与自动监视全部恢复为默认值。", "恢复默认");
         if (!ok) return;
@@ -462,7 +518,7 @@
         return;
       }
       if (target.id === "scrape-scope") {
-        const opt = SCOPE_OPTIONS.find((o) => o.key === target.value);
+        const opt = scopeOptions().find((o) => o.key === target.value);
         $("#scope-hint").textContent = opt ? opt.desc : "";
       }
     });
@@ -470,12 +526,18 @@
 
   async function startScrape() {
     const scopeKey = $("#scrape-scope").value;
+    const lib = window.TT.state.library || {};
+    // 缺失封面的判据跟着封面模式走：目录模式只认 cover.jpg，内嵌模式只认标签内的图
     const scope = scopeKey === "all"
       ? { mode: "all" }
       : scopeKey === "abnormal"
         ? { mode: "abnormal" }
-        : { mode: "filter", filter: scopeKey };
-    const label = (SCOPE_OPTIONS.find((o) => o.key === scopeKey) || {}).label || scopeKey;
+        : {
+            mode: "filter",
+            filter: scopeKey,
+            track_mode: lib.mode === "tracks",
+          };
+    const label = (scopeOptions().find((o) => o.key === scopeKey) || {}).label || scopeKey;
     const ok = await window.TT.confirm(
       "开始刮削",
       `范围：${label}\n将按当前音源顺序与封面规范执行，任务在后台运行，可在「任务与日志」查看进度。${
@@ -487,7 +549,17 @@
     );
     if (!ok) return;
     try {
-      const resp = await api("/api/studio/scrape/run", { method: "POST", body: { scope } });
+      const resp = await api("/api/studio/scrape/run", {
+        method: "POST",
+        body: {
+          scope,
+          segments: {
+            cover: scrapeSegOn("cover"),
+            lyrics: scrapeSegOn("lyrics"),
+            tags: scrapeSegOn("tags"),
+          },
+        },
+      });
       toast("刮削任务已启动", "ok");
       if (resp.job) {
         paintJob(resp.job);
@@ -559,6 +631,9 @@
 
   async function render(root) {
     root.innerHTML = `<div class="loading"><span class="spinner"></span>正在读取刮削设置…</div>`;
+    // 处理范围开关放在 TT.state.scrape.segments 里，首次进入要初始化
+    window.TT.state.scrape = window.TT.state.scrape || {};
+    window.TT.state.scrape.segments = window.TT.state.scrape.segments || {};
     try {
       const resp = await api("/api/studio/settings");
       draft = JSON.parse(JSON.stringify(resp.settings));
