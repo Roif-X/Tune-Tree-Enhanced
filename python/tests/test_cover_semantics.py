@@ -12,7 +12,7 @@ from PIL import Image
 
 from models.db import get_db
 from services import scan_service, wash_service
-from services.studio_queries import list_albums
+from services.studio_queries import list_albums, list_album_tracks
 from utils.metadata import write_cover
 
 
@@ -63,6 +63,26 @@ def test_wash_reads_embedded_before_folder(library, make_track, mp3_data):
     state = wash_service.current_album_cover(album, Path(library["path"]))
     assert state["from"] == "embedded"
     assert state["info"]["width"] == 600
+
+
+def test_album_tracks_carry_album_cover_state(library, make_track, mp3_data):
+    """单曲模式下抽屉只能拿到曲目接口，专辑封面口径必须随接口一起返回。"""
+    first = make_track(name="01 有封面.mp3", album="单曲口径", data=mp3_data)
+    make_track(name="02 无封面.mp3", album="单曲口径", data=mp3_data)
+    write_cover(first["path"], _jpeg(600), "image/jpeg")
+    get_db().execute("UPDATE tracks SET has_cover=1 WHERE id=?", (first["id"],))
+    get_db().commit()
+
+    data = list_album_tracks(first["album_id"])
+    album = data["album"]
+
+    assert album is not None
+    assert album["id"] == first["album_id"]
+    assert album["track_count"] == 2
+    # 两首里只有一首有内嵌封面：专辑级仍算缺失，但内嵌信息要能读到
+    assert album["cover"]["exists"] is False
+    assert album["cover"]["embedded"] == 1
+    assert album["cover"]["embedded_side"] == 600
 
 
 def test_scan_progress_snapshot(library, make_track, mp3_data):

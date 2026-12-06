@@ -205,7 +205,7 @@ def cover_info(path: Path | None) -> dict:
     return info
 
 
-def _album_rows(library_id: int | None) -> list:
+def _album_rows(library_id: int | None, album_id: int | None = None) -> list:
     sql = """
         SELECT al.id, al.title, al.dir_name, al.year, al.cover_path,
                al.updated_at,
@@ -232,11 +232,20 @@ def _album_rows(library_id: int | None) -> list:
         LEFT JOIN tracks t ON t.album_id = al.id
     """
     params = []
-    if library_id is not None:
+    if album_id is not None:
+        sql += " WHERE al.id=?"
+        params.append(album_id)
+    elif library_id is not None:
         sql += " WHERE al.library_id=?"
         params.append(library_id)
     sql += " GROUP BY al.id"
     return get_db().execute(sql, params).fetchall()
+
+
+def _album_row(album_id: int):
+    """按 id 取单张专辑的聚合行，字段与 _album_rows 完全一致。"""
+    rows = _album_rows(None, album_id=album_id)
+    return rows[0] if rows else None
 
 
 def _decorate_albums(rows, root: Path | None, mode: str | None = None) -> list[dict]:
@@ -516,7 +525,12 @@ def list_album_tracks(album_id: int) -> dict:
                 "reasons": track_reasons(row),
             }
         )
-    return {"album_id": album_id, "tracks": tracks}
+    album_payload = None
+    row = _album_row(album_id)
+    if row is not None:
+        album_payload = _decorate_albums([row], get_library_root())[0]
+        album_payload["tag_gap_count"] = sum(1 for r in rows if tag_gaps(r))
+    return {"album_id": album_id, "album": album_payload, "tracks": tracks}
 
 
 def list_abnormal_tracks(library_id: int | None, limit: int = 300,

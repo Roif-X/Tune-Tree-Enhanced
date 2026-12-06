@@ -359,6 +359,27 @@
     }
   }
 
+  // 封面提示同时看「当前口径」和「聚焦的那一首」：
+  // 内嵌口径下专辑里只要有一首缺封面，专辑级就是缺失，但聚焦的这首可能是好的。
+  function coverHintHtml(album, focusTrack, coverCount, total) {
+    const cover = album.cover || {};
+    const isFolder = cover.mode === "folder";
+    if (cover.exists && cover.side) {
+      const label = isFolder ? "目录专辑封面" : "内嵌封面";
+      return `<div class="hint-box" style="margin-bottom:12px">${label} ${cover.side}×${cover.side} 像素 · ${cover.kb || 0} KB</div>`;
+    }
+    if (!isFolder && focusTrack && focusTrack.has_cover) {
+      const side = focusTrack.embedded_side || 0;
+      const missing = Math.max(0, total - coverCount);
+      const size = side ? ` ${side}×${side} 像素` : "";
+      const rest = missing > 0 ? `；同专辑还有 ${missing} 首缺内嵌封面，可在「刷洗元数据」中补全。` : "";
+      return `<div class="hint-box" style="margin-bottom:12px">本曲内嵌封面${size} · ${focusTrack.embedded_kb || 0} KB${rest}</div>`;
+    }
+    const subject = !isFolder && focusTrack ? "本曲" : "该专辑";
+    const label = isFolder ? "目录封面" : "内嵌封面";
+    return `<div class="hint-box warn" style="margin-bottom:12px">${subject}在「${label}」口径下还没有封面，可在「刷洗元数据」中补全。</div>`;
+  }
+
   async function openAlbum(albumId, trackId) {
     focusTrackId = trackId || null;
     openDrawer("专辑详情", "正在读取曲目…", `<div class="loading"><span class="spinner"></span>加载中…</div>`);
@@ -370,20 +391,31 @@
       $("#drawer-body").innerHTML = `<div class="empty">${icon("alert")}<div>${esc(err.message)}</div></div>`;
       return;
     }
+    const tracks = tracksResp.tracks || [];
+    // 单曲模式下专辑列表里没有这张专辑，用曲目接口带回的专辑信息兜底，
+    // 避免退化成「封面必定缺失」的假数据。
+    if (!album) album = tracksResp.album || null;
     if (!album) {
       album = {
         id: albumId,
-        title: (tracksResp.tracks[0] || {}).album || "未命名专辑",
-        artist: (tracksResp.tracks[0] || {}).artist || "未知艺术家",
-        year: (tracksResp.tracks[0] || {}).year || "",
+        title: (tracks[0] || {}).album || "未命名专辑",
+        artist: (tracks[0] || {}).artist || "未知艺术家",
+        year: (tracks[0] || {}).year || "",
         dir: "",
-        cover: { exists: false, url: "" },
-        size: tracksResp.tracks.reduce((sum, t) => sum + t.size, 0),
+        cover: { exists: false, mode: "embed", url: "" },
+        size: tracks.reduce((sum, t) => sum + t.size, 0),
       };
     }
+    if (!album.cover) album.cover = { exists: false, mode: "embed", url: "" };
 
-    const tracks = tracksResp.tracks;
-    const url = album.cover && album.cover.exists ? coverUrl(album) : "";
+    const focusTrack = focusTrackId ? tracks.find((t) => t.id === focusTrackId) : null;
+    // 专辑封面不全时，单曲模式聚焦的那首如果有内嵌封面就直接展示它，
+    // 否则题图会空白，看起来像「这首没封面」。
+    const url = album.cover.exists
+      ? coverUrl(album)
+      : focusTrack && focusTrack.has_cover
+        ? coverUrl({ cover: { url: `/api/cover/${focusTrack.id}` } })
+        : "";
     const lyricCount = tracks.filter((t) => t.has_lyrics).length;
     const coverCount = tracks.filter((t) => t.has_cover).length;
     const avgBitrate = tracks.length
@@ -426,7 +458,7 @@
           </div>
         </div>
       </div>
-      ${album.cover && album.cover.side ? `<div class="hint-box" style="margin-bottom:12px">${album.cover.mode === "folder" ? "目录专辑封面" : "内嵌封面"} ${album.cover.side}×${album.cover.side} 像素 · ${album.cover.kb || 0} KB</div>` : `<div class="hint-box warn" style="margin-bottom:12px">该专辑在「${album.cover && album.cover.mode === "folder" ? "目录封面" : "内嵌封面"}」口径下还没有封面，可在「刷洗元数据」中补全。</div>`}
+      ${coverHintHtml(album, focusTrack, coverCount, tracks.length)}
       <div class="table-wrap">
         <table class="table">
           <thead><tr><th>#</th><th>标题</th><th>艺术家</th><th>格式</th><th>内嵌封面</th><th>歌词</th><th>操作</th></tr></thead>
