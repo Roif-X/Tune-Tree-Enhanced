@@ -302,7 +302,7 @@
             <div class="panel-head"><div class="panel-title">${icon("search")}执行预览</div></div>
             <div class="panel-body">
               <div id="preview-box" class="preview-box">
-                <div class="muted" style="font-size:12px">点击「生成预览」查看将处理多少条目、预计节省多少空间。</div>
+                <div class="muted" style="font-size:12px">点击「生成预览」查看受影响范围与待处理条目。</div>
               </div>
               <div style="display:flex;gap:8px;margin-top:14px">
                 <button class="btn ghost" id="wash-preview" style="flex:1">生成预览</button>
@@ -347,14 +347,17 @@
       $("#wash-run").disabled = true;
       return;
     }
-    const total = Number(preview.albums || 0);
-    const samples = (preview.cover_samples || [])
+    const items = preview.plan_items || [];
+    const samples = (preview.plan_samples || [])
       .map(
         (s) => `<div class="row"><span class="tag ${s.action === "compress" ? "warn" : "blue"}">${ACTION_LABEL[s.action] || s.action}</span>
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.artist)} · ${esc(s.title)}</span>
-          <span class="muted">${s.cover_side ? s.cover_side + "px" : "无封面"}</span></div>`
+          <span class="muted">${planTail(s)}</span></div>`
       )
       .join("");
+    // 条目数一律用数字判断，绝不能用拼接后的 HTML 字符串长度（会把 1269 项判成「无需展开」）
+    const total = Number(preview.plan_total != null ? preview.plan_total : items.length);
+    const sampleCount = (preview.plan_samples || []).length;
     box.innerHTML = `
       <div class="preview-stats">
         <div class="preview-stat">
@@ -365,29 +368,44 @@
       <div class="muted" style="font-size:11.5px;margin-top:8px">
         其中 ${fmtNum(preview.affected_tagged || 0)} 首含完整标签 · 扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目
       </div>
+      <div class="muted" style="font-size:11.5px;margin-top:4px">待处理 ${fmtNum(total)} 项：封面 ${fmtNum(preview.albums)} 张专辑、标签/歌词 ${fmtNum(preview.tracks)} 首曲目</div>
       ${samples ? `<div class="sample-list">${samples}</div>` : ""}
-      ${total > samples.length ? `<button class="btn sm ghost" id="preview-all" style="margin-top:10px;width:100%">查看全部 ${fmtNum(total)} 项</button>` : ""}`;
+      ${total > sampleCount ? `<button class="btn sm ghost" id="preview-all" style="margin-top:10px;width:100%">查看全部 ${fmtNum(total)} 项</button>` : ""}`;
     const allBtn = $("#preview-all");
     if (allBtn) allBtn.addEventListener("click", () => openPlanList(preview));
     $("#wash-run").disabled = preview.total_steps === 0;
   }
 
-  const ACTION_LABEL = { missing: "补全", upgrade: "升级", compress: "压缩", force: "强刷" };
+  const ACTION_LABEL = {
+    missing: "补全",
+    upgrade: "升级",
+    compress: "压缩",
+    force: "强刷",
+    tags: "标签",
+    lyrics: "歌词",
+    tags_lyrics: "标签+歌词",
+  };
+
+  // 行尾补充信息：封面显示当前边长，标签/歌词显示作用对象
+  function planTail(item) {
+    if (item.kind === "track") return "曲目";
+    return item.cover_side ? item.cover_side + "px" : "无封面";
+  }
 
   function openPlanList(preview) {
-    const items = preview.cover_all || preview.cover_samples || [];
+    const items = preview.plan_items || [];
     const rows = items
       .map(
-        (s, index) => `<div class="row"><span class="muted" style="width:44px">${index + 1}</span>
+        (s, index) => `<div class="row"><span class="muted" style="width:52px">${index + 1}</span>
           <span class="tag ${s.action === "compress" ? "warn" : "blue"}">${ACTION_LABEL[s.action] || s.action}</span>
           <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.artist)} · ${esc(s.title)}</span>
-          <span class="muted">${s.cover_side ? s.cover_side + "px" : "无封面"}</span></div>`
+          <span class="muted">${planTail(s)}</span></div>`
       )
       .join("");
     window.TT.openDrawer(
       "完整处理清单",
-      `${fmtNum(preview.affected_tracks)} 首单曲受影响（${fmtNum(preview.affected_albums)} 张专辑）${
-        preview.cover_all_truncated ? " · 列表已截断，仅显示前 3000 项" : ""
+      `${fmtNum(preview.affected_tracks)} 首单曲受影响（${fmtNum(preview.affected_albums)} 张专辑）· 待处理 ${fmtNum(preview.plan_total || items.length)} 项${
+        preview.plan_truncated ? " · 列表已截断，仅显示前 3000 项" : ""
       }`,
       `<div class="sample-list" style="margin-top:0">${rows || `<div class="muted">没有可展示的条目</div>`}</div>`
     );

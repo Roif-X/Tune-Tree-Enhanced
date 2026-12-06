@@ -43,3 +43,31 @@ def test_plan_reports_affected_tracks(library, make_track):
     assert plan["affected_tracks"] == 3
     # 造出来的曲目标题/艺术家/专辑都齐全，且 pending=0
     assert plan["affected_tagged"] == 3
+
+
+def test_plan_items_are_counted_not_html_length(library, make_track):
+    """「查看全部 N 项」必须按条目数判断，且清单要同时含封面与标签/歌词目标。"""
+    total = 60
+    for i in range(total):
+        make_track(name=f"01. T{i:03d}.mp3", album=f"专辑{i:03d}", artist=f"艺术家{i:03d}")
+
+    settings = get_studio_settings()
+    plan = wash_service.build_plan(
+        {"mode": "all"},
+        {"cover_missing": True, "tags": True},
+        settings,
+        library["id"],
+    )
+
+    # 60 张专辑各 1 曲：封面至少 60 项，标签齐全与否另算
+    assert plan["plan_total"] >= total
+    assert len(plan["plan_samples"]) == 8
+    assert plan["plan_total"] > len(plan["plan_samples"])
+    assert plan["plan_truncated"] is False
+
+    kinds = {item["kind"] for item in plan["plan_items"]}
+    assert "cover" in kinds
+    assert all("artist" in item and "title" in item and "action" in item
+               for item in plan["plan_items"])
+    # total_steps 与条目数一致，避免任务总量与预览不一致
+    assert plan["total_steps"] == plan["plan_total"]

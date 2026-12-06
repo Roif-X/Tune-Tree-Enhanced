@@ -724,6 +724,7 @@ def build_plan(scope: dict, actions: dict, settings: dict,
                     )
 
     track_targets = []
+    track_plan_items = []
     if any(actions.get(k) for k in ("tags", "lyrics")):
         for track in tracks:
             need_tags = bool(actions.get("tags")) and (
@@ -734,6 +735,22 @@ def build_plan(scope: dict, actions: dict, settings: dict,
             need_lyrics = _needs_lyrics(track, actions, settings.get("lyrics", {}))
             if need_tags or need_lyrics:
                 track_targets.append(track["id"])
+                if need_tags and need_lyrics:
+                    action_key = "tags_lyrics"
+                elif need_tags:
+                    action_key = "tags"
+                else:
+                    action_key = "lyrics"
+                track_plan_items.append(
+                    {
+                        "kind": "track",
+                        "action": action_key,
+                        "track_id": track["id"],
+                        "artist": track["artist"] or "未知艺术家",
+                        "title": track["title"] or track["filename"] or "未知曲目",
+                        "cover_side": 0,
+                    }
+                )
 
     # 受影响的曲目范围：封面按专辑生效，专辑内每首歌都会被写封面/重写内嵌，
     # 所以要把这些专辑的曲目一并算进来，再并上标签/歌词目标。
@@ -753,19 +770,34 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         and not t["pending"]
     )
 
+    # 统一处理清单：封面目标（按专辑）+ 标签/歌词目标（按曲目），供预览与「查看全部」共用。
+    # 前端按 plan_total 判断是否显示按钮，避免把「HTML 字符串长度」当成条目数。
+    plan_items = [
+        {
+            "kind": "cover",
+            "action": c["action"],
+            "album_id": c["album_id"],
+            "artist": c["artist"],
+            "title": c["title"],
+            "cover_side": c.get("cover_side") or 0,
+        }
+        for c in cover_targets
+    ] + track_plan_items
+
     return {
         "albums": len(cover_targets),
         "tracks": len(track_targets),
-        "total_steps": len(cover_targets) + len(track_targets),
+        "total_steps": len(plan_items),
         # 受影响范围：曲目数（覆盖到的专辑数），以及其中已有完整标签的曲目数
         "affected_tracks": len(affected),
         "affected_albums": len({t["album_id"] for t in affected.values() if t["album_id"]}),
         "affected_tagged": tagged,
         "saved_bytes_estimate": saved_estimate,
-        "cover_samples": cover_targets[:8],
+        "plan_samples": plan_items[:8],
+        "plan_total": len(plan_items),
         # 完整清单供「查看全部」使用；只在超出上限时截断并告知
-        "cover_all": cover_targets[:MAX_PLAN_ITEMS],
-        "cover_all_truncated": len(cover_targets) > MAX_PLAN_ITEMS,
+        "plan_items": plan_items[:MAX_PLAN_ITEMS],
+        "plan_truncated": len(plan_items) > MAX_PLAN_ITEMS,
         "scope": {
             "albums": len(albums),
             "tracks": len(tracks),
