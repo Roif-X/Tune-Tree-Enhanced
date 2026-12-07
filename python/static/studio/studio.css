@@ -336,6 +336,8 @@ html[data-theme="light"] .btn.primary { color: #fff; }
 .btn.ghost { background: transparent; }
 .btn.danger { color: var(--bad); border-color: rgba(244, 120, 140, 0.35); }
 .btn.danger:hover { background: var(--bad-dim); }
+.btn.danger.solid { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn.danger.solid:hover { filter: brightness(0.94); }
 .btn.block { width: 100%; }
 .btn.sm { padding: 5px 10px; font-size: 12px; }
 .btn .ico { width: 15px; height: 15px; }
@@ -1313,8 +1315,11 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .org-stat b.warn { color: var(--warn); }
 
 /* 封面动作单选（补全缺失 / 升级低清 / 强制替换 / 不处理） */
-.cover-action-seg { display: flex; flex-wrap: wrap; width: 100%; }
-.cover-action-seg button { flex: 1 1 130px; padding: 8px 10px; font-size: 12.5px; }
+.cover-action-seg { display: flex; flex-wrap: nowrap; gap: 6px; width: 100%; }
+.cover-action-seg button {
+  flex: 1 1 0; min-width: 0; padding: 8px 6px; font-size: 12.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .cover-action-seg button.is-disabled { opacity: .45; cursor: not-allowed; }
 
 /* ============================================================

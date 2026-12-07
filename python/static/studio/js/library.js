@@ -106,6 +106,7 @@
         <div class="dock-actions">
           <button class="btn sm primary" id="dock-manual">${icon("scrape")}手动刮削</button>
           <button class="btn sm" id="dock-wash">${icon("wash")}刷洗队列</button>
+          <button class="btn sm danger solid" id="dock-clear">${icon("alert")}清空元数据</button>
         </div>
       </div>`;
   }
@@ -338,6 +339,35 @@
       paint();
     } catch (err) {
       if (grid) grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${icon("alert")}<div>${esc(err.message)}</div></div>`;
+    }
+  }
+
+  async function clearSelectedMetadata() {
+    const mode = lib().mode || "albums";
+    const isTracks = mode === "tracks";
+    const ids = isTracks ? Array.from(trackSel()) : Array.from(lib().selection);
+    if (!ids.length) return;
+    const unit = isTracks ? "首单曲" : "张专辑（含其中全部曲目）";
+    const ok = await window.TT.confirm(
+      "清空内嵌元数据",
+      `将清空所选 ${ids.length} ${unit}的内嵌标签：标题、艺术家、专辑、年份、音轨号、歌词与内嵌封面全部删除，只保留音频本体。\n清空后曲库会显示为「缺失标签」，需要重新刮削才能补回，此操作不可撤销。`,
+      "确认清空"
+    );
+    if (!ok) return;
+    try {
+      const resp = await api("/api/studio/wash/run", {
+        method: "POST",
+        body: {
+          scope: isTracks ? { mode: "tracks", track_ids: ids } : { mode: "albums", album_ids: ids },
+          actions: { strip_tags: true },
+        },
+      });
+      if (resp && resp.job) {
+        toast("清空任务已启动，可在任务页查看进度", "ok");
+        window.App.watchJob(resp.job.id);
+      }
+    } catch (err) {
+      toast(err.message, "error");
     }
   }
 
@@ -618,6 +648,9 @@
       $("#lib-batch-wash").addEventListener("click", () => {
         window.App.go("wash", { scope: "selection" });
       });
+    }
+    if ($("#dock-clear")) {
+      $("#dock-clear").addEventListener("click", clearSelectedMetadata);
     }
 
     await load();
