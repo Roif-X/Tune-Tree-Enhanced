@@ -298,12 +298,16 @@ def album_cover_path(album, root: Path | None) -> Path | None:
     return candidate
 
 
-def current_album_cover(album, root: Path | None) -> dict:
-    """读取专辑当前封面：内嵌标签优先，目录 cover.jpg 作为可选补充。
+def current_album_cover(album, root: Path | None, mode: str | None = None) -> dict:
+    """读取专辑当前封面，按封面模式区分「算不算已有」。
 
-    内嵌封面跟着文件走，是「这首歌到底有没有封面」的唯一可靠依据；
-    目录里的 cover.jpg 可能只是外部放的图片，标签里并没有，不能算作已有封面。
+    内嵌封面跟着文件走，目录 cover.jpg 属于专辑目录；两种口径不能混着判。
+    目录模式要补的是 cover.jpg，内嵌模式要补的是标签里的图：
+    - folder：以 cover.jpg 是否存在为准，源图优先取目录，缺目录时回退内嵌；
+    - embed / both：以内嵌是否存在为准（both 还要求目录也有）；
+    - 不传 mode 时保持旧行为（内嵌优先），供只读预览/测试使用。
     """
+    embedded = {"exists": False, "data": None, "info": {}, "from": "embedded"}
     tracks = get_tracks_by_album_id(album["id"])
     for track in tracks:
         if not track["has_cover"]:
@@ -319,8 +323,16 @@ def current_album_cover(album, root: Path | None) -> dict:
             continue
         info = inspect_image(data)
         if info.get("width"):
-            return {"data": data, "info": info, "path": None, "from": "embedded"}
+            embedded = {
+                "exists": True,
+                "data": data,
+                "info": info,
+                "from": "embedded",
+                "track_title": track["title"] or track["filename"],
+            }
+            break
 
+    folder = {"exists": False, "data": None, "info": {}, "path": None, "from": "file"}
     path = album_cover_path(album, root)
     if path is not None:
         try:
@@ -332,11 +344,35 @@ def current_album_cover(album, root: Path | None) -> dict:
                 data = path.read_bytes()
                 info = inspect_image(data)
                 if info.get("width"):
-                    return {"data": data, "info": info, "path": path, "from": "file"}
+                    folder = {"exists": True, "data": data, "info": info, "path": path, "from": "file"}
             except OSError:
                 pass
 
-    return {"data": None, "info": {}, "path": path, "from": "none"}
+    target = mode if mode in ("embed", "folder", "both") else "embed"
+    if target == "folder":
+        exists = folder["exists"]
+    elif target == "both":
+        exists = embedded["exists"] and folder["exists"]
+    else:
+        exists = embedded["exists"]
+
+    if target == "folder" and folder["exists"]:
+        primary = folder
+    elif embedded["exists"]:
+        primary = embedded
+    else:
+        primary = folder
+
+    return {
+        "data": primary["data"],
+        "info": primary["info"] or {},
+        "path": folder["path"],
+        "from": primary["from"] if primary["exists"] else "none",
+        "exists": exists,
+        "mode": target,
+        "embedded": embedded,
+        "folder": folder,
+    }
 
 
 def _needs_cover_action(album, cover_state: dict, actions: dict,
@@ -348,7 +384,7 @@ def _needs_cover_action(album, cover_state: dict, actions: dict,
     compress_side = int(conf.get("compress_max_side", 1500))
 
     info = cover_state.get("info") or {}
-    exists = bool(info.get("width"))
+    exists = bool(cover_state.get("exists", bool(info.get("width"))))
     side = int(info.get("width") or 0)
     kb = round(len(cover_state.get("data") or b"") / 1024, 1)
 
@@ -443,10 +479,12 @@ def process_album_cover(album, action: str, actions: dict,
     """执行单张专辑的封面操作，返回 {changed, saved_bytes, message}。"""
     root = get_library_root()
     conf = settings.get("cover", {})
-    state = current_album_cover(album, root)
+    mode = cover_mode(settings)
+    state = current_album_cover(album, root, mode)
     info = state.get("info") or {}
-    old_bytes = len(state.get("data") or b"")
-    old_side = int(info.get("width") or 0)
+    old_bytes = len(state.get("data") or b"") if state.get("exists") else 0
+    # 目标位置本来就没有封面时，取到的图不会被拿来和「已有」比较清晰度
+    old_side = int(info.get("width") or 0) if state.get("exists") else 0
 
     new_data = None
     note = ""
@@ -470,6 +508,19 @@ def process_album_cover(album, action: str, actions: dict,
 
                 new_data = base64.b64decode(scraped["_cover_data"])
                 note = "500×500（刮削接口）"
+
+    if new_data is None and action == "missing":
+        # 目标位置缺封面，但另一处已经有图：直接沿用，别为了补一张 cover.jpg
+        # 去联网重抓（目录模式下尤其常见：内嵌早有，目录一直没有）。
+        if mode == "folder":
+            alt = state.get("embedded") or {}
+        else:
+            alt = state.get("folder") or {}
+            if mode == "both" and not alt.get("exists"):
+                alt = state.get("embedded") or {}
+        if alt.get("exists") and alt.get("data"):
+            new_data = alt["data"]
+            note = f"沿用{'内嵌' if alt.get('from') == 'embedded' else '目录'}封面"
 
     if new_data:
         new_info = inspect_image(new_data)
@@ -541,6 +592,8 @@ def process_album_cover(album, action: str, actions: dict,
     message = note or (
         f"{final_info.get('width', '?')}×{final_info.get('height', '?')}"
     )
+    if note.startswith("沿用") and final_info.get("width"):
+        message = f"{note}（{final_info['width']}×{final_info.get('height') or final_info['width']}）"
     if saved:
         message += f"，节省 {round(saved / 1024)} KB"
     return {"changed": changed, "saved_bytes": saved, "message": message}
@@ -842,7 +895,7 @@ def build_plan(scope: dict, actions: dict, settings: dict,
     if not blocked and any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
                                                     "cover_compress", "cover_force")):
         for album in albums:
-            state = current_album_cover(album, root)
+            state = current_album_cover(album, root, cover_mode(settings))
             action = _needs_cover_action(album, state, actions, settings)
             if not action:
                 continue
@@ -1063,7 +1116,7 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
     if not blocked and any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
                                                     "cover_compress", "cover_force")):
         for album in albums:
-            state = current_album_cover(album, root)
+            state = current_album_cover(album, root, cover_mode(settings))
             action = _needs_cover_action(album, state, actions, settings)
             if action:
                 cover_targets.append((album, action))
