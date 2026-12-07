@@ -3,7 +3,9 @@
    - GET  /api/tracks/<id>                  读当前标签
    - POST /api/tracks/<id>/scrape-source    单源候选（每源最多 10 条，带 _match_score）
    - POST /api/tracks/<id>/apply-scrape     强制写回（含 _cover_data / lyrics）
-   封面挡位在前端用 canvas 缩放后再提交，标签接口无需改动。
+   - POST /api/tracks/<id>/cover-write      只写目录 cover.jpg 或本曲内嵌封面
+   - POST /api/tracks/<id>/lyrics-write     只写歌词
+   封面挡位在前端用 canvas 缩放后再提交。
 */
 (function () {
   const {
@@ -83,15 +85,24 @@
     return !!(r._cover_data || r._cover_url || r._has_cover);
   }
 
-  function candidateThumb(r) {
+  function candidateThumb(r, idx) {
     const src = thumbSrc(r);
     const side = Number(r._cover_max_side || 0);
+    const quick = `
+      <div class="manual-quick">
+        <button class="btn sm ghost" data-quick="folder" data-idx="${idx}" ${hasCover(r) ? "" : "disabled"} title="只把这张图写成专辑目录下的 cover.jpg，不改音频">作为目录封面</button>
+        <button class="btn sm ghost" data-quick="embed" data-idx="${idx}" ${hasCover(r) ? "" : "disabled"} title="只写入本曲内嵌封面，不动标签与歌词">作为内嵌封面</button>
+        <button class="btn sm ghost" data-quick="lyrics" data-idx="${idx}" ${r.lyrics ? "" : "disabled"} title="只把候选歌词写入本曲，不动标签与封面">单取歌词</button>
+      </div>`;
     if (!src) {
-      return `<div class="manual-thumb is-empty">${icon("image")}<span>无封面</span></div>`;
+      return `<div class="manual-thumb-col"><div class="manual-thumb is-empty">${icon("image")}<span>无封面</span></div>${quick}</div>`;
     }
-    return `<div class="manual-thumb">
-      <img src="${esc(src)}" alt="">
-      <span class="manual-thumb-side">${side ? `最高 ${side}px` : "分辨率未知"}</span>
+    return `<div class="manual-thumb-col">
+      <div class="manual-thumb">
+        <img src="${esc(src)}" alt="">
+        <span class="manual-thumb-side">${side ? `最高 ${side}px` : "分辨率未知"}</span>
+      </div>
+      ${quick}
     </div>`;
   }
 
@@ -107,7 +118,7 @@
       .map(
         (r, idx) => `
       <div class="manual-cand" data-idx="${idx}">
-        ${candidateThumb(r)}
+        ${candidateThumb(r, idx)}
         <div class="manual-cand-main">
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
             <b>${esc(r.title || "—")}</b>
@@ -133,6 +144,84 @@
     box.querySelectorAll("[data-apply]").forEach((btn) => {
       btn.addEventListener("click", () => applyCandidate(Number(btn.dataset.apply)));
     });
+    box.querySelectorAll("[data-quick]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.idx);
+        if (btn.dataset.quick === "lyrics") lyricsOnly(idx);
+        else quickCover(idx, btn.dataset.quick);
+      });
+    });
+  }
+
+  // ---------------- 单项快捷写入（不覆盖标签） ----------------
+  function afterWrite(kind) {
+    document.dispatchEvent(new CustomEvent("tt:track-updated", { detail: { id: current.track.id } }));
+    if (window.App && window.App.refreshCurrent) window.App.refreshCurrent();
+    if (kind === "embed") {
+      current.track.has_cover = 1;
+      const img = $("#manual-now-cover");
+      if (img) {
+        img.src = `/api/cover/${current.track.id}?v=${Date.now()}`;
+        paintCurrentCoverMeta();
+      }
+    }
+    if (kind === "lyrics") current.track.has_lyrics = 1;
+  }
+
+  async function quickCover(idx, target) {
+    const cand = (current.results || [])[idx];
+    if (!cand) return;
+    const label = target === "folder" ? "目录封面 cover.jpg" : "本曲内嵌封面";
+    const side = preferredSide();
+    const scopeText =
+      target === "folder"
+        ? `写进「${current.track.album || "该专辑"}」所在目录的 cover.jpg，音频文件与内嵌标签不会被改动。`
+        : "只替换本曲的内嵌封面，标签与歌词不会被改动。";
+    const ok = await window.TT.confirm(
+      `把这张图作为${target === "folder" ? "目录封面" : "内嵌封面"}？`,
+      `${scopeText}\n按${side ? `刮削中心首选边长 ${side} px` : "音源原图"}写入，尺寸超限时会等比压缩。`,
+      "写入封面"
+    );
+    if (!ok) return;
+    try {
+      const resp = await api(`/api/tracks/${current.track.id}/cover-write`, {
+        method: "POST",
+        body: {
+          source: cand._api || cand._source || "",
+          id: cand._id || "",
+          target,
+          max_side: side,
+        },
+      });
+      if (!resp.ok) throw new Error(resp.error || "写入失败");
+      toast(`已写入${label}（${resp.width}×${resp.height}，${Math.max(1, Math.round(resp.bytes / 1024))} KB）`, "success");
+      afterWrite(target === "embed" ? "embed" : "folder");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function lyricsOnly(idx) {
+    const cand = (current.results || [])[idx];
+    if (!cand || !cand.lyrics) return toast("这条候选没有歌词", "warn");
+    const current_lyrics = current.track.has_lyrics ? "当前曲目已有歌词，会被替换。" : "当前曲目没有歌词。";
+    const ok = await window.TT.confirm(
+      "只写入歌词？",
+      `${current_lyrics}标签与封面不会被改动。`,
+      "写入歌词"
+    );
+    if (!ok) return;
+    try {
+      const resp = await api(`/api/tracks/${current.track.id}/lyrics-write`, {
+        method: "POST",
+        body: { lyrics: cand.lyrics },
+      });
+      if (!resp.ok) throw new Error(resp.error || "写入失败");
+      toast(`已写入歌词（${Math.max(1, Math.round(resp.bytes / 1024))} KB）`, "success");
+      afterWrite("lyrics");
+    } catch (err) {
+      toast(err.message, "error");
+    }
   }
 
   // 测量当前封面尺寸，写进状态行

@@ -584,6 +584,12 @@
           <b>${fmtNum(preview.affected_tracks != null ? preview.affected_tracks : preview.tracks)}</b>
           <span>首单曲受影响（${fmtNum(preview.affected_albums != null ? preview.affected_albums : preview.albums)} 张专辑）</span>
         </div>
+        ${preview.cover_folder_writes
+          ? `<div class="preview-stat">
+          <b>${fmtNum(preview.cover_folder_writes)}</b>
+          <span>张专辑 cover.jpg ${preview.cover_embed_tracks ? "写入" : "写入（不改音频）"}</span>
+        </div>`
+          : ""}
       </div>
       <div class="muted" style="font-size:11.5px;margin-top:8px">
         标签完整 ${fmtNum(preview.affected_tagged || 0)} 首 · 待补全 ${fmtNum(preview.affected_tags_incomplete != null ? preview.affected_tags_incomplete : Math.max(0, (preview.affected_tracks || 0) - (preview.affected_tagged || 0)))} 首 · 扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目
@@ -655,7 +661,9 @@
       .join("");
     window.TT.openDrawer(
       "完整处理清单",
-      `${fmtNum(preview.affected_tracks)} 首单曲受影响（${fmtNum(preview.affected_albums)} 张专辑）· 待处理 ${fmtNum(preview.plan_total || items.length)} 项${
+      `${fmtNum(preview.affected_tracks)} 首单曲受影响（${fmtNum(preview.affected_albums)} 张专辑）${
+        preview.cover_folder_writes ? ` · 目录封面 ${fmtNum(preview.cover_folder_writes)} 张` : ""
+      } · 待处理 ${fmtNum(preview.plan_total || items.length)} 项${
         preview.plan_truncated ? " · 列表已截断，仅显示前 3000 项" : ""
       }`,
       `<div class="sample-list" style="margin-top:0">${rows || `<div class="muted">没有可展示的条目</div>`}</div>`
@@ -872,9 +880,21 @@
     const dangerText = dangers.length
       ? `\n\n⚠ 本次包含破坏性操作：${dangers.map((k) => DANGER_LABELS[k]).join("、")}。\n被删除的封面 / 歌词 / 内嵌标签不会自动恢复，需要重新刮削或从备份还原。`
       : "";
+    const folderWrites = Number(preview.cover_folder_writes || 0);
+    const embedTracks = Number(preview.cover_embed_tracks || 0);
+    const coverBits = [];
+    if (folderWrites) coverBits.push(`写入/替换 ${fmtNum(folderWrites)} 张专辑的 cover.jpg`);
+    if (embedTracks) coverBits.push(`重写 ${fmtNum(embedTracks)} 首曲目的内嵌封面`);
+    const trackLine =
+      Number(preview.affected_tracks) > 0
+        ? `受影响 ${fmtNum(preview.affected_tracks)} 首单曲（${fmtNum(preview.affected_albums)} 张专辑），其中 ${fmtNum(preview.affected_tagged)} 首已含完整标签。`
+        : "本次不会改写任何曲目，只处理专辑封面图片。";
+    const writeLine = embedTracks
+      ? "刷洗会直接改写音频文件，请确认已了解影响。"
+      : "只写入专辑目录下的 cover.jpg，音频文件与内嵌标签不会被改动。";
     const ok = await window.TT.confirm(
       dangers.length ? "确认执行破坏性操作" : "确认开始刷洗",
-      `范围：${scopeLabel()}\n受影响 ${fmtNum(preview.affected_tracks)} 首单曲（${fmtNum(preview.affected_albums)} 张专辑），其中 ${fmtNum(preview.affected_tagged)} 首已含完整标签。\n刷洗会直接改写音频文件，请确认已了解影响。${dangerText}`,
+      `范围：${scopeLabel()}\n${trackLine}${coverBits.length ? `\n封面：${coverBits.join("，")}。` : ""}\n${writeLine}${dangerText}`,
       dangers.length ? "确认删除" : "开始刷洗"
     );
     if (!ok) return;

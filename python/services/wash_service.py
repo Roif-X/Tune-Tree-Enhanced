@@ -993,10 +993,10 @@ def build_plan(scope: dict, actions: dict, settings: dict,
                 }
             )
 
-    # 受影响的曲目范围：封面按专辑生效，专辑内每首歌都会被写封面/重写内嵌，
-    # 所以要把这些专辑的曲目一并算进来，再并上标签/歌词目标。
-    cover_album_ids = {c["album_id"] for c in cover_targets}
-    cover_album_ids |= {a["id"] for a in folder_cover_albums}
+    # 受影响的曲目范围：只有写内嵌封面才会重写专辑内每首歌；
+    # 目录模式只落一张 cover.jpg，不能把整张专辑的曲目都算成「会改写音频」。
+    write_folder, write_embed = write_targets(cover_mode(settings))
+    cover_album_ids = {c["album_id"] for c in cover_targets} if write_embed else set()
     target_ids = set(track_targets)
     affected = {
         t["id"]: t
@@ -1004,6 +1004,11 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         if t["album_id"] in cover_album_ids or t["id"] in target_ids
     }
     tagged = sum(1 for t in affected.values() if tag_complete(t))
+    # 专辑范围：被改写/新增 cover.jpg 的专辑、要删目录封面的专辑，以及曲目级目标所属专辑
+    affected_album_ids = {t["album_id"] for t in affected.values() if t["album_id"]}
+    if write_folder:
+        affected_album_ids |= {c["album_id"] for c in cover_targets}
+    affected_album_ids |= {a["id"] for a in folder_cover_albums}
 
     # 统一处理清单：封面目标（按专辑）+ 标签/歌词目标（按曲目），供预览与「查看全部」共用。
     # 前端按 plan_total 判断是否显示按钮，避免把「HTML 字符串长度」当成条目数。
@@ -1036,9 +1041,12 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         "total_steps": len(plan_items),
         # 受影响范围：曲目数（覆盖到的专辑数），以及其中已有完整标签的曲目数
         "affected_tracks": len(affected),
-        "affected_albums": len({t["album_id"] for t in affected.values() if t["album_id"]}),
+        "affected_albums": len(affected_album_ids),
         "affected_tagged": tagged,
         "affected_tags_incomplete": len(affected) - tagged,
+        # 封面写入拆成两处：目录 cover.jpg 张数 / 需要重写内嵌的曲目数
+        "cover_folder_writes": len(cover_targets) if write_folder else 0,
+        "cover_embed_tracks": len(affected) if write_embed else 0,
         "saved_bytes_estimate": saved_estimate,
         "cover_mode": cover_mode(settings),
         "cover_blocked": blocked,

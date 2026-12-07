@@ -46,6 +46,25 @@ def test_plan_reports_affected_tracks(library, make_track):
     assert plan["affected_tagged"] + plan["affected_tags_incomplete"] == plan["affected_tracks"]
 
 
+def test_folder_mode_affected_tracks_does_not_count_album_songs(library, make_track):
+    """目录封面模式只落一张 cover.jpg，不能把专辑里的歌全算成「受影响曲目」。"""
+    make_track(name="01. A.mp3", album="合辑甲", artist="艺术家甲")
+    make_track(name="02. B.mp3", album="合辑甲", artist="艺术家甲")
+    make_track(name="01. C.mp3", album="合辑乙", artist="艺术家乙")
+
+    settings = get_studio_settings()
+    settings.setdefault("cover", {})["cover_mode"] = "folder"
+    plan = wash_service.build_plan(
+        {"mode": "all"}, {"cover_force": True}, settings, library["id"]
+    )
+
+    assert plan["cover_mode"] == "folder"
+    assert plan["affected_tracks"] == 0
+    assert plan["affected_albums"] == 2
+    assert plan["cover_folder_writes"] == 2
+    assert plan["cover_embed_tracks"] == 0
+
+
 def test_plan_items_are_counted_not_html_length(library, make_track):
     """「查看全部 N 项」必须按条目数判断，且清单要同时含封面与标签/歌词目标。"""
     total = 60

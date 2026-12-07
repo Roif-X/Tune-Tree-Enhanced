@@ -89,6 +89,31 @@ def test_embed_mode_fills_missing_tag_from_folder_cover(
     assert cover_file.read_bytes() == _jpeg()  # 目录文件没被重写
 
 
+def test_folder_mode_upgrade_judged_by_cover_file_not_embedded(
+    library, make_track, mp3_data
+):
+    """目录模式必须按 cover.jpg 的边长判断升级，内嵌再大也不算数。"""
+    track = make_track(name="01. 目录低清.mp3", data=mp3_data, album="目录低清")
+    wash_service.write_cover(track["path"], _jpeg(3000), "image/jpeg")
+    db = get_db()
+    db.execute("UPDATE tracks SET has_cover=1 WHERE id=?", (track["id"],))
+    db.commit()
+    (Path(track["path"]).parent / "cover.jpg").write_bytes(_jpeg(500))
+
+    album = _album(track)
+    state = wash_service.current_album_cover(album, Path(library["path"]), "folder")
+    assert state["exists"] is True
+    assert max(state["folder"]["info"]["width"], state["folder"]["info"]["height"]) == 500
+    assert wash_service._needs_cover_action(
+        album, state, {"cover_upgrade": True}, _settings("folder")
+    ) == "upgrade"
+    # 内嵌 3000px，同样条件在内嵌口径下不需要升级
+    embed_state = wash_service.current_album_cover(album, Path(library["path"]), "embed")
+    assert wash_service._needs_cover_action(
+        album, embed_state, {"cover_upgrade": True}, _settings("embed")
+    ) is None
+
+
 def test_both_mode_needs_both_locations(library, make_track, mp3_data):
     track = make_track(name="01. 双口径.mp3", data=mp3_data, album="双口径")
     wash_service.write_cover(track["path"], _jpeg(), "image/jpeg")

@@ -3133,6 +3133,90 @@ def api_fetch_candidate_cover(track_id: int):
     )
 
 
+@api_bp.route("/api/tracks/<int:track_id>/cover-write", methods=["POST"])
+@require_auth
+def api_track_cover_write(track_id: int):
+    """把候选封面单独写到目录 cover.jpg 或本曲内嵌，不动标签与歌词。"""
+    row = get_track_by_id(track_id)
+    if not row:
+        abort(404)
+    data = request.get_json(silent=True) or {}
+    target = str(data.get("target") or "")
+    source = str(data.get("source") or "")
+    source_id = str(data.get("id") or "")
+    if target not in ("folder", "embed"):
+        return jsonify({"ok": False, "error": "target 只能是 folder 或 embed"}), 400
+    if source not in ("apple", "cloud", "qq", "kugou") or not source_id:
+        return jsonify({"ok": False, "error": "缺少音源或候选 id"}), 400
+    try:
+        max_side = int(data.get("max_side") or 0)
+    except (TypeError, ValueError):
+        max_side = 0
+    max_side = max(0, min(max_side, 4000))
+
+    from services.cover_service import (
+        fetch_high_res_cover,
+        inspect_image,
+        optimize_cover,
+    )
+
+    result = fetch_high_res_cover(source, source_id, min_side=0)
+    if not result or not result.get("data"):
+        return jsonify({"ok": False, "error": "该音源没有可用的高清封面"}), 404
+    raw = result["data"]
+    mime = result.get("mime") or "image/jpeg"
+    info = inspect_image(raw)
+    longest = max(info.get("width") or 0, info.get("height") or 0)
+    if (max_side and longest > max_side) or mime != "image/jpeg" or len(raw) > 4_500_000:
+        raw, mime = optimize_cover(raw, max_side or 3000, quality=92)
+        info = inspect_image(raw)
+        longest = max(info.get("width") or 0, info.get("height") or 0)
+
+    if target == "folder":
+        album_dir = Path(row["path"]).parent
+        if not album_dir.is_dir():
+            return jsonify({"ok": False, "error": "专辑目录不存在，无法写入目录封面"}), 404
+        cover_path = album_dir / ALBUM_COVER_FILENAME
+        cover_path.write_bytes(raw)
+        if row["album_id"]:
+            update_album_repo(row["album_id"], cover_path=str(cover_path))
+    else:
+        write_cover(row["path"], raw, mime)
+        update_track_metadata(track_id, {"has_cover": 1})
+
+    return jsonify(
+        {
+            "ok": True,
+            "target": target,
+            "width": info.get("width") or longest,
+            "height": info.get("height") or longest,
+            "bytes": len(raw),
+            "path": str(cover_path) if target == "folder" else row["path"],
+        }
+    )
+
+
+@api_bp.route("/api/tracks/<int:track_id>/lyrics-write", methods=["POST"])
+@require_auth
+def api_track_lyrics_write(track_id: int):
+    """只写歌词：不动标签与封面。"""
+    row = get_track_by_id(track_id)
+    if not row:
+        abort(404)
+    data = request.get_json(silent=True) or {}
+    lyrics = str(data.get("lyrics") or "")
+    if not lyrics.strip():
+        return jsonify({"ok": False, "error": "该候选没有歌词"}), 400
+    if len(lyrics) > 1_000_000:
+        return jsonify({"ok": False, "error": "歌词过长"}), 400
+    try:
+        write_lyrics(row["path"], lyrics)
+        update_track_metadata(track_id, {"has_lyrics": 1})
+    except Exception as exc:  # noqa: BLE001 —— 写歌词失败要回给前端原因
+        return jsonify({"ok": False, "error": f"写入歌词失败：{exc}"}), 400
+    return jsonify({"ok": True, "bytes": len(lyrics.encode("utf-8"))})
+
+
 ALLOWED_UPLOAD_EXTS = {"flac", "mp3", "m4a"}
 MAX_UPLOAD_FILE_SIZE = 500 * 1024 * 1024  # 单个上传文件上限 500MB
 
