@@ -99,9 +99,9 @@
 
   function quickRow(r, idx) {
     return `<div class="manual-quick">
-        <button class="btn sm ghost" data-quick="folder" data-idx="${idx}" ${hasCover(r) ? "" : "disabled"} title="只把这张图写成专辑目录下的 cover.jpg，不改音频">作为目录封面</button>
-        <button class="btn sm ghost" data-quick="embed" data-idx="${idx}" ${hasCover(r) ? "" : "disabled"} title="只写入本曲内嵌封面，不动标签与歌词">作为内嵌封面</button>
-        <button class="btn sm ghost" data-quick="lyrics" data-idx="${idx}" ${r.lyrics ? "" : "disabled"} title="只把候选歌词写入本曲，不动标签与封面">单取歌词</button>
+        <button class="btn sm" data-quick="folder" data-idx="${idx}" ${hasCover(r) ? "" : "disabled"} title="只把这张图写成专辑目录下的 cover.jpg，不改音频">作为目录封面</button>
+        <button class="btn sm" data-quick="embed" data-idx="${idx}" ${hasCover(r) ? "" : "disabled"} title="只写入本曲内嵌封面，不动标签与歌词">作为内嵌封面</button>
+        <button class="btn sm" data-quick="lyrics" data-idx="${idx}" ${r.lyrics ? "" : "disabled"} title="只把候选歌词写入本曲，不动标签与封面">单取歌词</button>
       </div>`;
   }
 

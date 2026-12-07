@@ -1101,13 +1101,6 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
   line-height: 1.5;
 }
 .manual-quick { display: flex; flex-direction: row; flex-wrap: wrap; gap: 18px; margin-top: 12px; }
-.manual-quick .btn {
-  width: auto;
-  justify-content: flex-start;
-  padding: 2px 0;
-  font-size: 11px;
-  line-height: 1.4;
-}
 .manual-quick .btn[disabled] { opacity: .42; }
 
 /* 封面画质挡位 */
