@@ -816,6 +816,12 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .sample-list { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-2); }
 .sample-list .row { display: flex; gap: 8px; align-items: center; }
 
+/* 预览生成中：骨架 + 计时，避免大库被误判成卡死 */
+.preview-loading { display: flex; gap: 12px; align-items: flex-start; }
+.preview-loading .spinner { width: 14px; height: 14px; margin-top: 2px; flex: none; }
+.plan-breakdown { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.plan-breakdown .tag { font-variant-numeric: tabular-nums; }
+
 /* 数字跳动：数量变化时短促放大 + 高亮，不改变布局 */
 .num-pop { animation: numPop 0.42s cubic-bezier(0.22, 1.2, 0.36, 1); }
 @keyframes numPop {

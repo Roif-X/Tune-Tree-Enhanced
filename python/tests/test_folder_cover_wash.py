@@ -127,3 +127,53 @@ def test_both_mode_needs_both_locations(library, make_track, mp3_data):
     assert wash_service._needs_cover_action(
         album, state, {"cover_missing": True}, _settings("both")
     ) == "missing"
+
+
+def test_both_mode_writes_folder_and_embed(library, make_track, mp3_data, monkeypatch):
+    """同时模式必须两处都落：专辑 cover.jpg 与曲目内嵌 APIC。"""
+    import base64
+
+    track = make_track(name="01. 同时写.mp3", data=mp3_data, album="同时写")
+    data = _jpeg(1000)
+    monkeypatch.setattr(
+        wash_service,
+        "_scrape_for_album",
+        lambda a, s: ({"_cover_data": base64.b64encode(data).decode(), "_source": "qq"}, None),
+    )
+    monkeypatch.setattr(
+        wash_service,
+        "fetch_high_res_cover",
+        lambda source, source_id, side: {"data": data, "width": 1000, "height": 1000},
+    )
+    album = _album(track)
+    result = wash_service.process_album_cover(
+        album, "missing", {"cover_missing": True}, _settings("both")
+    )
+
+    assert result["changed"] is True
+    cover_file = Path(track["path"]).parent / "cover.jpg"
+    assert cover_file.exists()
+    apic = ID3(track["path"]).getall("APIC")
+    assert apic and apic[0].data == data
+
+
+def test_both_mode_upgrade_judged_by_weaker_side(
+    library, make_track, mp3_data
+):
+    """同时模式：内嵌 3000px、cover.jpg 500px，仍应判定为需要升级。"""
+    track = make_track(name="01. 双口径低清.jpg.mp3", data=mp3_data, album="双口径低清")
+    wash_service.write_cover(track["path"], _jpeg(3000), "image/jpeg")
+    db = get_db()
+    db.execute("UPDATE tracks SET has_cover=1 WHERE id=?", (track["id"],))
+    db.commit()
+    cover_file = Path(track["path"]).parent / "cover.jpg"
+    cover_file.write_bytes(_jpeg(500))
+
+    album = _album(track)
+    state = wash_service.current_album_cover(album, Path(library["path"]), "both")
+    assert state["exists"] is True
+    assert state["min_side"] == 500
+    assert state["max_side"] == 3000
+    assert wash_service._needs_cover_action(
+        album, state, {"cover_upgrade": True}, _settings("both")
+    ) == "upgrade"

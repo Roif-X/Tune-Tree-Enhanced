@@ -79,6 +79,11 @@
   let preview = null;
   let runningJob = null;
   let pollTimer = null;
+  let previewBusy = false;
+  let previewStartedAt = 0;
+  let previewTick = null;
+  let previewSeq = 0;
+  let previewElapsed = 0;
   let draft = null;
   // 上一次任务的「跳过 / 异常」两组曲目，供队列抽屉使用
   let lastQueues = { skipped: [], failed: [] };
@@ -559,6 +564,27 @@
   function paintPreview() {
     const box = $("#preview-box");
     if (!box) return;
+    const genBtn = $("#wash-preview");
+    if (previewBusy) {
+      if (genBtn) {
+        genBtn.disabled = true;
+        genBtn.textContent = "生成中…";
+      }
+      $("#wash-run").disabled = true;
+      box.innerHTML = `
+        <div class="preview-loading">
+          <span class="spinner"></span>
+          <div>
+            <div style="font-size:12.5px">正在扫描曲库并计算处理清单…</div>
+            <div class="muted" style="font-size:11.5px;margin-top:3px" id="preview-elapsed">已用 0 秒 · 曲目多时需要几十秒，请勿离开本页</div>
+          </div>
+        </div>`;
+      return;
+    }
+    if (genBtn) {
+      genBtn.disabled = false;
+      genBtn.textContent = "生成预览";
+    }
     if (!preview) {
       box.innerHTML = `<div class="muted" style="font-size:12px">点击「生成预览」查看将处理多少条目。</div>`;
       $("#wash-run").disabled = true;
@@ -591,16 +617,33 @@
         </div>`
           : ""}
       </div>
+      ${breakdownHtml(preview)}
       <div class="muted" style="font-size:11.5px;margin-top:8px">
         标签完整 ${fmtNum(preview.affected_tagged || 0)} 首 · 待补全 ${fmtNum(preview.affected_tags_incomplete != null ? preview.affected_tags_incomplete : Math.max(0, (preview.affected_tracks || 0) - (preview.affected_tagged || 0)))} 首 · 扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目
       </div>
-      <div class="muted" style="font-size:11.5px;margin-top:4px">待处理 ${fmtNum(total)} 项：封面 ${fmtNum(preview.albums)} 张专辑${(preview.destructive && preview.destructive.album_covers) ? `（另删 cover.jpg ${fmtNum(preview.destructive.album_covers)} 张）` : ""}、标签/歌词 ${fmtNum(preview.tracks)} 首曲目</div>
+      <div class="muted" style="font-size:11.5px;margin-top:4px">待处理 ${fmtNum(total)} 项：封面 ${fmtNum(preview.albums)} 张专辑${(preview.destructive && preview.destructive.album_covers) ? `（另删 cover.jpg ${fmtNum(preview.destructive.album_covers)} 张）` : ""}、标签/歌词 ${fmtNum(preview.tracks)} 首曲目${previewElapsed ? ` · 预览耗时 ${previewElapsed < 0.1 ? "不足 0.1" : previewElapsed.toFixed(1)} 秒` : ""}</div>
       ${dangerSummaryHtml(preview)}
       ${samples ? `<div class="sample-list">${samples}</div>` : ""}
       ${total > sampleCount ? `<button class="btn sm ghost" id="preview-all" style="margin-top:10px;width:100%">查看全部 ${fmtNum(total)} 项</button>` : ""}`;
     const allBtn = $("#preview-all");
     if (allBtn) allBtn.addEventListener("click", () => openPlanList(preview));
     $("#wash-run").disabled = preview.total_steps === 0;
+  }
+
+  const BREAKDOWN_ORDER = [
+    "missing", "upgrade", "compress", "force", "tags", "lyrics", "tags_lyrics",
+    "cover_remove", "lyrics_remove", "cover_lyrics_remove", "strip", "delete",
+  ];
+
+  // 按动作分组：让「待处理 N 项」能看出补全多少、升级多少、删多少
+  function breakdownHtml(preview) {
+    const counts = (preview && preview.plan_counts) || {};
+    const keys = BREAKDOWN_ORDER.filter((key) => Number(counts[key]));
+    if (!keys.length) return "";
+    const chips = keys
+      .map((key) => `<span class="tag ${actionTagClass(key)}">${ACTION_LABEL[key] || key} ${fmtNum(counts[key])}</span>`)
+      .join("");
+    return `<div class="plan-breakdown">${chips}</div>`;
   }
 
   const ACTION_LABEL = {
@@ -860,17 +903,40 @@
   };
 
   async function generatePreview() {
+    if (previewBusy) return;
     const actions = effectiveActions();
     if (!Object.values(actions).some(Boolean)) return toast("请至少打开一项处理范围，并选择对应规则", "warn");
+    const seq = ++previewSeq;
+    previewBusy = true;
+    previewStartedAt = Date.now();
+    previewElapsed = 0;
+    paintPreview();
+    if (previewTick) clearInterval(previewTick);
+    previewTick = setInterval(() => {
+      const node = $("#preview-elapsed");
+      if (!node) return;
+      const sec = Math.round((Date.now() - previewStartedAt) / 1000);
+      node.textContent = `已用 ${sec} 秒 · 曲目多时需要几十秒，请勿离开本页`;
+    }, 500);
     try {
       const resp = await api("/api/studio/wash/preview", {
         method: "POST",
         body: { scope: scopePayload(), actions },
       });
+      if (seq !== previewSeq) return;
       preview = resp;
-      paintPreview();
+      previewElapsed = (Date.now() - previewStartedAt) / 1000;
     } catch (err) {
+      if (seq !== previewSeq) return;
+      preview = null;
       toast(err.message, "error");
+    } finally {
+      if (seq === previewSeq) {
+        previewBusy = false;
+        if (previewTick) clearInterval(previewTick);
+        previewTick = null;
+        paintPreview();
+      }
     }
   }
 

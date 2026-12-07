@@ -372,6 +372,24 @@ def current_album_cover(album, root: Path | None, mode: str | None = None) -> di
         "mode": target,
         "embedded": embedded,
         "folder": folder,
+        # both 模式下两处各自清晰度不同：判断是否要升级看较弱的一侧，
+        # 写盘时不能低于较强的一侧，否则会拿低清图覆盖已有的高清封面。
+        "min_side": (
+            min(
+                [s for s in (int(embedded["info"].get("width") or 0),
+                             int(folder["info"].get("width") or 0)) if s] or [0]
+            )
+            if target == "both"
+            else int(primary["info"].get("width") or 0)
+        ),
+        "max_side": (
+            max(
+                int(embedded["info"].get("width") or 0),
+                int(folder["info"].get("width") or 0),
+            )
+            if target == "both"
+            else int(primary["info"].get("width") or 0)
+        ),
     }
 
 
@@ -385,7 +403,12 @@ def _needs_cover_action(album, cover_state: dict, actions: dict,
 
     info = cover_state.get("info") or {}
     exists = bool(cover_state.get("exists", bool(info.get("width"))))
-    side = int(info.get("width") or 0)
+    # both 模式要求两处都有封面，清晰度按较弱的一侧算，否则低清的那处永远补不上
+    side = int(
+        cover_state.get("min_side")
+        or info.get("width")
+        or 0
+    )
     kb = round(len(cover_state.get("data") or b"") / 1024, 1)
 
     if actions.get("cover_force"):
@@ -483,8 +506,9 @@ def process_album_cover(album, action: str, actions: dict,
     state = current_album_cover(album, root, mode)
     info = state.get("info") or {}
     old_bytes = len(state.get("data") or b"") if state.get("exists") else 0
-    # 目标位置本来就没有封面时，取到的图不会被拿来和「已有」比较清晰度
-    old_side = int(info.get("width") or 0) if state.get("exists") else 0
+    # 目标位置本来就没有封面时，取到的图不会被拿来和「已有」比较清晰度；
+    # both 模式下按两处中较清晰的一侧做下限，避免新图把已有的高清封面盖成低清。
+    old_side = int(state.get("max_side") or info.get("width") or 0) if state.get("exists") else 0
 
     new_data = None
     note = ""
@@ -1035,6 +1059,11 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         for a in folder_cover_albums
     ] + track_plan_items
 
+    # 按动作分组统计完整清单（不随 plan_items 截断而失真）
+    plan_counts: dict = {}
+    for item in plan_items:
+        plan_counts[item["action"]] = plan_counts.get(item["action"], 0) + 1
+
     return {
         "albums": len(cover_targets),
         "tracks": len(track_targets),
@@ -1054,6 +1083,7 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         "destructive": {**destructive_stats, "album_covers": len(folder_cover_albums)},
         "plan_samples": plan_items[:8],
         "plan_total": len(plan_items),
+        "plan_counts": plan_counts,
         # 完整清单供「查看全部」使用；只在超出上限时截断并告知
         "plan_items": plan_items[:MAX_PLAN_ITEMS],
         "plan_truncated": len(plan_items) > MAX_PLAN_ITEMS,

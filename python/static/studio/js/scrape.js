@@ -361,15 +361,21 @@
     }
   }
 
-  function paint() {
+  function paint(skipStructureCheck) {
     const root = $("#view");
     root.innerHTML = body();
     bind(root);
     syncCoverInterlock();
-    if ((draft.cover.cover_mode || "embed") === "folder") refreshStructure(true);
+    // 目录模式才检测目录结构；检测结束后的重绘必须跳过这一步，
+    // 否则 paint → refreshStructure → paint 会无限循环，把页面拖死。
+    if (!skipStructureCheck && !structureChecking && structure === null
+        && (draft.cover.cover_mode || "embed") === "folder") {
+      refreshStructure(true);
+    }
   }
 
   async function refreshStructure(force) {
+    if (structureChecking) return;
     structureChecking = true;
     try {
       structure = await window.TT.coverStructure(force);
@@ -377,7 +383,7 @@
       structure = null;
     }
     structureChecking = false;
-    paint();
+    paint(true);
   }
 
   function coverBlockedNow() {

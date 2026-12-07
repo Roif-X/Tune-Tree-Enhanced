@@ -17,6 +17,8 @@
   let current = "overview";
   let runningIds = new Set();
   let statusTimer = null;
+  // 每次导航自增；异步视图晚到的渲染不能覆盖已经切走的页面
+  let renderSeq = 0;
 
   function setTitle(page) {
     const meta = PAGES[page] || PAGES.overview;
@@ -45,11 +47,17 @@
       view.innerHTML = `<div class="empty">页面加载失败，请刷新重试</div>`;
       return;
     }
+    const seq = ++renderSeq;
     try {
       await target.render(view, params || {});
     } catch (err) {
       console.error(err);
-      view.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+      if (seq === renderSeq) view.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+    }
+    // 上一个页面的异步渲染晚到，把当前页面又盖掉了：等它结束后重画当前页
+    if (seq !== renderSeq && current !== page) {
+      go(current);
+      return;
     }
     refreshRailCount();
   }
@@ -96,6 +104,7 @@
   }
 
   async function refreshStatus() {
+    if (document.hidden) return;
     const prevScanning = window.TT.state.status ? window.TT.state.status.scanning : false;
     try {
       const status = await api("/api/studio/status");
@@ -201,7 +210,7 @@
     const page = (location.hash || "").replace(/^#\/?/, "") || "overview";
     await go(page);
     if (statusTimer) clearInterval(statusTimer);
-    statusTimer = setInterval(refreshStatus, 5000);
+    statusTimer = setInterval(refreshStatus, 8000);
     refreshStatus();
   }
 
