@@ -70,9 +70,13 @@
     return `<button class="btn ghost" data-act="close">关闭</button>`;
   }
 
-  function scoreTag(score) {
+  function scoreTag(score, percent) {
     const s = Number(score || 0);
-    const cls = s >= 20 ? "ok" : s >= 12 ? "warn" : "";
+    const p = percent == null ? null : Number(percent);
+    const cls = p != null ? (p >= 80 ? "ok" : p >= 50 ? "warn" : "") : s >= 20 ? "ok" : s >= 12 ? "warn" : "";
+    if (p != null) {
+      return `<span class="tag ${cls}" title="按标题、艺术家、专辑加权；音轨号与年份只参与排序">匹配 ${p.toFixed(0)}%</span>`;
+    }
     return `<span class="tag ${cls}" title="匹配度">匹配 ${s.toFixed(0)}</span>`;
   }
 
@@ -122,7 +126,7 @@
           <div class="manual-cand-main">
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
               <b>${esc(r.title || "—")}</b>
-              ${scoreTag(r._match_score)}
+              ${scoreTag(r._match_score, r._match_percent)}
               <span class="tag">${esc(SOURCE_LABEL[r._api] || r._source || "未知音源")}</span>
               ${hasCover(r) ? `<span class="tag ok">含封面</span>` : `<span class="tag">无封面</span>`}
               ${r.lyrics ? `<span class="tag ok">含歌词</span>` : `<span class="tag">无歌词</span>`}

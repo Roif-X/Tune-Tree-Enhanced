@@ -74,6 +74,10 @@ class MetadataScraper:
         - 在排除列表中：-1000分（确保沉底）
         """
         score = 0.0
+        # 百分比只看标题/艺术家/专辑这类身份字段；音轨号、年份仍参与排序，
+        # 但文件名里的序号常与音源不一致，混进百分比会让精确匹配显示成 69%。
+        text_score = 0.0
+        text_max = 0.0
 
         # 排除列表：在排除列表中的结果扣大分，排序后自然沉底
         exclude_ids = keywords.get("exclude_ids", [])
@@ -90,14 +94,18 @@ class MetadataScraper:
             kw_val = keywords.get(field, "")
             if not kw_val:
                 continue
+            text_max += weight
             kw_norm = normalize_str(kw_val)
             res_norm = normalize_str(result.get(field, ""))
             if res_norm == kw_norm:
                 score += weight
+                text_score += weight
             elif kw_norm in res_norm or res_norm in kw_norm:
                 score += weight * 0.5
+                text_score += weight * 0.5
             elif res_norm:
                 score -= weight * 0.8
+                text_score -= weight * 0.8
 
         # 音轨号评分
         ref_track = keywords.get("track_num")
@@ -120,6 +128,10 @@ class MetadataScraper:
                     score -= self.YEAR_WEIGHT * 0.75
 
         result["_match_score"] = score
+        result["_match_score_max"] = text_max
+        result["_match_percent"] = (
+            round(max(0.0, min(1.0, text_score / text_max)) * 100) if text_max else 0
+        )
         return score
 
     def _parse_year(self, year_value) -> int:
