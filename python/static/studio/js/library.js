@@ -326,6 +326,8 @@
       sort: mode === "tracks" && lib().sort === "tracks" ? "artist" : lib().sort,
       page: String(lib().page),
       size: String(mode === "tracks" ? 100 : lib().size),
+      // 只是预览口径，不回写 settings，避免牵连刷洗 / 刮削的封面模式
+      cover_mode: coverMode,
     });
     const endpoint = mode === "tracks" ? "/api/studio/tracks?" : "/api/studio/albums?";
     try {
@@ -542,23 +544,14 @@
     });
 
     // 封面口径切换：内嵌看标签，目录只看专辑目录里的 cover.jpg
-    $("#lib-cover-mode").addEventListener("click", async (event) => {
+    // 只切换本页的展示口径，不写入 settings —— 刷洗/刮削的封面模式由各自页面控制
+    $("#lib-cover-mode").addEventListener("click", (event) => {
       const btn = event.target.closest("[data-cmode]");
       if (!btn || btn.dataset.cmode === coverMode) return;
       coverMode = btn.dataset.cmode;
       $$("#lib-cover-mode button").forEach((n) => n.classList.toggle("is-active", n === btn));
-      try {
-        await api("/api/studio/settings", {
-          method: "POST",
-          body: { settings: { cover: { cover_mode: coverMode }, wash: { cover: { cover_mode: coverMode } } } },
-        });
-        if (window.TT.state.settings) window.TT.state.settings.cover.cover_mode = coverMode;
-        data = { items: [], total: 0, pages: 1, facets: {} };
-        // 重新渲染一次，让左侧「缺失 X 封面」文案和卡片徽标跟着新口径刷新
-        await render(root);
-      } catch (err) {
-        toast(err.message, "error");
-      }
+      data = { items: [], total: 0, pages: 1, facets: {} };
+      render(root);
     });
 
     $("#filters").addEventListener("click", (event) => {

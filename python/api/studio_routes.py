@@ -109,6 +109,12 @@ def _int_arg(name: str, default: int, low: int, high: int) -> int:
     return max(low, min(high, value))
 
 
+def _cover_mode_arg() -> str | None:
+    """曲库预览的封面口径只影响本次展示，不写回 settings。"""
+    value = (request.args.get("cover_mode") or "").strip()
+    return value if value in ("embed", "folder", "both") else None
+
+
 # --------------------------------------------------------------------------
 # 概览 / 曲库
 # --------------------------------------------------------------------------
@@ -136,6 +142,7 @@ def api_albums():
         sort=request.args.get("sort", "artist"),
         page=_int_arg("page", 1, 1, 100000),
         size=_int_arg("size", 24, 1, 120),
+        mode=_cover_mode_arg(),
     )
     return jsonify(result)
 
@@ -157,6 +164,7 @@ def api_tracks():
         sort=request.args.get("sort", "artist"),
         page=_int_arg("page", 1, 1, 100000),
         size=_int_arg("size", 50, 1, 200),
+        mode=_cover_mode_arg(),
     )
     return jsonify(result)
 
