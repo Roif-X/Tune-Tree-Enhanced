@@ -85,25 +85,24 @@
     return !!(r._cover_data || r._cover_url || r._has_cover);
   }
 
-  function candidateThumb(r, idx) {
+  function candidateThumb(r) {
     const src = thumbSrc(r);
     const side = Number(r._cover_max_side || 0);
-    const quick = `
-      <div class="manual-quick">
+    if (!src) {
+      return `<div class="manual-thumb is-empty">${icon("image")}<span>无封面</span></div>`;
+    }
+    return `<div class="manual-thumb">
+      <img src="${esc(src)}" alt="">
+      <span class="manual-thumb-side">${side ? `最高 ${side}px` : "分辨率未知"}</span>
+    </div>`;
+  }
+
+  function quickRow(r, idx) {
+    return `<div class="manual-quick">
         <button class="btn sm ghost" data-quick="folder" data-idx="${idx}" ${hasCover(r) ? "" : "disabled"} title="只把这张图写成专辑目录下的 cover.jpg，不改音频">作为目录封面</button>
         <button class="btn sm ghost" data-quick="embed" data-idx="${idx}" ${hasCover(r) ? "" : "disabled"} title="只写入本曲内嵌封面，不动标签与歌词">作为内嵌封面</button>
         <button class="btn sm ghost" data-quick="lyrics" data-idx="${idx}" ${r.lyrics ? "" : "disabled"} title="只把候选歌词写入本曲，不动标签与封面">单取歌词</button>
       </div>`;
-    if (!src) {
-      return `<div class="manual-thumb-col"><div class="manual-thumb is-empty">${icon("image")}<span>无封面</span></div>${quick}</div>`;
-    }
-    return `<div class="manual-thumb-col">
-      <div class="manual-thumb">
-        <img src="${esc(src)}" alt="">
-        <span class="manual-thumb-side">${side ? `最高 ${side}px` : "分辨率未知"}</span>
-      </div>
-      ${quick}
-    </div>`;
   }
 
   function resultsHtml() {
@@ -118,18 +117,21 @@
       .map(
         (r, idx) => `
       <div class="manual-cand" data-idx="${idx}">
-        ${candidateThumb(r, idx)}
-        <div class="manual-cand-main">
-          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <b>${esc(r.title || "—")}</b>
-            ${scoreTag(r._match_score)}
-            <span class="tag">${esc(SOURCE_LABEL[r._api] || r._source || "未知音源")}</span>
-            ${hasCover(r) ? `<span class="tag ok">含封面</span>` : `<span class="tag">无封面</span>`}
-            ${r.lyrics ? `<span class="tag ok">含歌词</span>` : `<span class="tag">无歌词</span>`}
+        ${candidateThumb(r)}
+        <div class="manual-cand-body">
+          <div class="manual-cand-main">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <b>${esc(r.title || "—")}</b>
+              ${scoreTag(r._match_score)}
+              <span class="tag">${esc(SOURCE_LABEL[r._api] || r._source || "未知音源")}</span>
+              ${hasCover(r) ? `<span class="tag ok">含封面</span>` : `<span class="tag">无封面</span>`}
+              ${r.lyrics ? `<span class="tag ok">含歌词</span>` : `<span class="tag">无歌词</span>`}
+            </div>
+            <div class="muted" style="font-size:11.5px;margin-top:6px">
+              ${esc(r.artist || "未知艺术家")} · ${esc(r.album || "未知专辑")}${r.year ? ` · ${esc(String(r.year))}` : ""}${r.track_num ? ` · 第 ${esc(String(r.track_num))} 首` : ""}
+            </div>
           </div>
-          <div class="muted" style="font-size:11.5px;margin-top:6px">
-            ${esc(r.artist || "未知艺术家")} · ${esc(r.album || "未知专辑")}${r.year ? ` · ${esc(String(r.year))}` : ""}${r.track_num ? ` · 第 ${esc(String(r.track_num))} 首` : ""}
-          </div>
+          ${quickRow(r, idx)}
         </div>
         <button class="btn sm" data-apply="${idx}">用这条覆盖</button>
       </div>`
