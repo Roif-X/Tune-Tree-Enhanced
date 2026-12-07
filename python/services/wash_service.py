@@ -901,7 +901,7 @@ def process_track_metadata(track, actions: dict, settings: dict) -> dict:
 # 计划与执行
 # --------------------------------------------------------------------------
 def build_plan(scope: dict, actions: dict, settings: dict,
-               library_id: int | None = None) -> dict:
+               library_id: int | None = None, progress=None) -> dict:
     """生成刷洗预览：涉及多少专辑/曲目、预计可省多少空间。"""
     library_id = _library_id_or_current(library_id)
     albums, tracks = resolve_scope(scope, library_id)
@@ -916,33 +916,51 @@ def build_plan(scope: dict, actions: dict, settings: dict,
     # 目录封面模式下，如果曲目直接躺在音乐库根目录，本次不碰封面
     blocked = cover_blocked(settings, library_id)
 
-    if not blocked and any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
-                                                    "cover_compress", "cover_force")):
+    cover_loop = (not blocked and any(actions.get(k) for k in (
+        "cover_missing", "cover_upgrade", "cover_compress", "cover_force")))
+    track_loop = any(actions.get(k) for k in (
+        "tags", "lyrics", "cover_remove", "lyrics_remove", "strip_tags"))
+
+    # 先给出总步数，前端按「已扫描 / 总数」显示进度；每处理一条回报一次
+    total_units = (len(albums) if cover_loop else 0) + (len(tracks) if track_loop else 0)
+    done_units = 0
+
+    def report(phase, processed=None, total=None):
+        if not progress:
+            return
+        progress(phase, done_units if processed is None else processed,
+                 total_units if total is None else total)
+
+    report("scan", 0)
+
+    if cover_loop:
         for album in albums:
             state = current_album_cover(album, root, cover_mode(settings))
             action = _needs_cover_action(album, state, actions, settings)
-            if not action:
-                continue
-            cover_targets.append(
-                {
-                    "album_id": album["id"],
-                    "title": album["title"],
-                    "artist": album["artist_name"] or "未知艺术家",
-                    "action": action,
-                    "cover_side": (state.get("info") or {}).get("width") or 0,
-                }
-            )
-            info = state.get("info") or {}
-            if (
-                info.get("width")
-                and compress_side > 0
-                and settings.get("cover", {}).get("compress_oversize", True)
-            ):
-                kb = len(state.get("data") or b"") / 1024
-                if max_kb > 0 and (kb > max_kb or info["width"] > compress_side):
-                    saved_estimate += int(
-                        max(0, len(state.get("data") or b"") - max_kb * 1024)
-                    )
+            if action:
+                cover_targets.append(
+                    {
+                        "album_id": album["id"],
+                        "title": album["title"],
+                        "artist": album["artist_name"] or "未知艺术家",
+                        "action": action,
+                        "cover_side": (state.get("info") or {}).get("width") or 0,
+                    }
+                )
+                info = state.get("info") or {}
+                if (
+                    info.get("width")
+                    and compress_side > 0
+                    and settings.get("cover", {}).get("compress_oversize", True)
+                ):
+                    kb = len(state.get("data") or b"") / 1024
+                    if max_kb > 0 and (kb > max_kb or info["width"] > compress_side):
+                        saved_estimate += int(
+                            max(0, len(state.get("data") or b"") - max_kb * 1024)
+                        )
+            done_units += 1
+            if done_units % 5 == 0 or done_units >= total_units:
+                report("scan")
 
     # 删除目录封面：只在「整张专辑都在范围内」时删 cover.jpg，
     # 单曲范围下删专辑封面会波及没勾选的曲目，不做。
@@ -960,8 +978,7 @@ def build_plan(scope: dict, actions: dict, settings: dict,
     track_targets = []
     track_plan_items = []
     destructive_stats = {"cover": 0, "lyrics": 0, "strip": 0}
-    if any(actions.get(k) for k in
-           ("tags", "lyrics", "cover_remove", "lyrics_remove", "strip_tags")):
+    if track_loop:
         for track in tracks:
             del_state = _needs_destructive(track, actions, settings)
             need_tags = bool(actions.get("tags")) and (
@@ -972,6 +989,9 @@ def build_plan(scope: dict, actions: dict, settings: dict,
             need_lyrics = _needs_lyrics(track, actions, settings.get("lyrics", {}))
             if not (need_tags or need_lyrics or del_state["strip_tags"]
                     or del_state["cover"] or del_state["lyrics"]):
+                done_units += 1
+                if done_units % 10 == 0 or done_units >= total_units:
+                    report("scan")
                 continue
             track_targets.append(track["id"])
 
@@ -1016,11 +1036,16 @@ def build_plan(scope: dict, actions: dict, settings: dict,
                     "cover_side": 0,
                 }
             )
+            done_units += 1
+            if done_units % 10 == 0 or done_units >= total_units:
+                report("scan")
 
     # 受影响的曲目范围：只有写内嵌封面才会重写专辑内每首歌；
     # 目录模式只落一张 cover.jpg，不能把整张专辑的曲目都算成「会改写音频」。
     write_folder, write_embed = write_targets(cover_mode(settings))
     cover_album_ids = {c["album_id"] for c in cover_targets} if write_embed else set()
+    # 真正会写内嵌封面的曲目，只来自封面目标的专辑，不能把只改标签的曲目算进来
+    cover_embed_count = sum(1 for t in tracks if t["album_id"] in cover_album_ids)
     target_ids = set(track_targets)
     affected = {
         t["id"]: t
@@ -1063,6 +1088,10 @@ def build_plan(scope: dict, actions: dict, settings: dict,
     plan_counts: dict = {}
     for item in plan_items:
         plan_counts[item["action"]] = plan_counts.get(item["action"], 0) + 1
+    track_actions = {"tags", "lyrics", "tags_lyrics", "cover_remove",
+                     "lyrics_remove", "cover_lyrics_remove", "strip"}
+    tag_tracks = sum(n for a, n in plan_counts.items() if a in track_actions)
+    report("done", total_units, total_units)
 
     return {
         "albums": len(cover_targets),
@@ -1075,7 +1104,9 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         "affected_tags_incomplete": len(affected) - tagged,
         # 封面写入拆成两处：目录 cover.jpg 张数 / 需要重写内嵌的曲目数
         "cover_folder_writes": len(cover_targets) if write_folder else 0,
-        "cover_embed_tracks": len(affected) if write_embed else 0,
+        "cover_embed_tracks": cover_embed_count,
+        # 只做标签/歌词/删除的曲目数，便于预览把「单曲」和「目录封面」分开列
+        "tag_tracks": tag_tracks,
         "saved_bytes_estimate": saved_estimate,
         "cover_mode": cover_mode(settings),
         "cover_blocked": blocked,

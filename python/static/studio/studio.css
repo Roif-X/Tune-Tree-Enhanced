@@ -821,6 +821,13 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .preview-loading .spinner { width: 14px; height: 14px; margin-top: 2px; flex: none; }
 .plan-breakdown { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .plan-breakdown .tag { font-variant-numeric: tabular-nums; }
+.preview-bar { height: 5px; border-radius: 99px; background: var(--panel-2); margin-top: 7px; overflow: hidden; }
+.preview-bar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width 0.25s ease; }
+.preview-scope { display: flex; flex-direction: column; gap: 6px; }
+.preview-line { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+.preview-line span { width: 96px; color: var(--text-3); flex: none; }
+.preview-line b { font-variant-numeric: tabular-nums; }
+.preview-line em { font-style: normal; font-size: 11px; color: var(--text-3); }
 
 /* 数字跳动：数量变化时短促放大 + 高亮，不改变布局 */
 .num-pop { animation: numPop 0.42s cubic-bezier(0.22, 1.2, 0.36, 1); }

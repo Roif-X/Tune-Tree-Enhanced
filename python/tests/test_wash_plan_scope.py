@@ -65,6 +65,22 @@ def test_folder_mode_affected_tracks_does_not_count_album_songs(library, make_tr
     assert plan["cover_embed_tracks"] == 0
 
 
+def test_folder_mode_tag_tracks_not_counted_as_embed_cover(library, make_track):
+    """目录模式只改标签的曲目，不能算进「内嵌封面」数量。"""
+    make_track(name="01. A.mp3", album="合辑甲", artist="")
+    make_track(name="02. B.mp3", album="合辑甲", artist="")
+
+    settings = get_studio_settings()
+    settings.setdefault("cover", {})["cover_mode"] = "folder"
+    plan = wash_service.build_plan(
+        {"mode": "all"}, {"cover_force": True, "tags": True}, settings, library["id"]
+    )
+
+    assert plan["cover_folder_writes"] == 1
+    assert plan["cover_embed_tracks"] == 0
+    assert plan["tag_tracks"] >= 1
+
+
 def test_plan_items_are_counted_not_html_length(library, make_track):
     """「查看全部 N 项」必须按条目数判断，且清单要同时含封面与标签/歌词目标。"""
     total = 60

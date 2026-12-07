@@ -274,6 +274,36 @@ def _wash_settings(settings: dict) -> dict:
     return effective
 
 
+# 预览进度：前端带 token，生成期间轮询这里显示「已扫描 / 总数」
+_WASH_PREVIEW_PROGRESS: dict = {}
+
+
+def _preview_progress_put(token, phase, processed, total):
+    if not token:
+        return
+    _WASH_PREVIEW_PROGRESS[token] = {
+        "phase": phase,
+        "processed": int(processed or 0),
+        "total": int(total or 0),
+        "updated_at": time.time(),
+    }
+    # 顺手清掉 10 分钟前的残留，避免内存里越攒越多
+    cutoff = time.time() - 600
+    for key in [k for k, v in _WASH_PREVIEW_PROGRESS.items()
+                if v.get("updated_at", 0) < cutoff]:
+        _WASH_PREVIEW_PROGRESS.pop(key, None)
+
+
+@studio_bp.route("/api/studio/wash/preview/progress")
+@require_auth
+def api_wash_preview_progress():
+    token = request.args.get("token") or ""
+    data = _WASH_PREVIEW_PROGRESS.get(token)
+    if not data:
+        return jsonify({"ok": True, "phase": "unknown", "processed": 0, "total": 0})
+    return jsonify({"ok": True, **data})
+
+
 @studio_bp.route("/api/studio/wash/preview", methods=["POST"])
 @require_auth
 def api_wash_preview():
@@ -283,8 +313,17 @@ def api_wash_preview():
     if not any(actions.values()):
         return jsonify({"ok": False, "message": "请至少选择一项刷洗内容"}), 400
 
+    token = str(payload.get("token") or "")
     settings = _wash_settings(get_studio_settings())
-    plan = build_plan(scope, actions, settings, get_current_library_id())
+    plan = build_plan(
+        scope,
+        actions,
+        settings,
+        get_current_library_id(),
+        progress=lambda phase, processed, total: _preview_progress_put(
+            token, phase, processed, total
+        ),
+    )
     plan["ok"] = True
     plan["actions"] = actions
     return jsonify(plan)

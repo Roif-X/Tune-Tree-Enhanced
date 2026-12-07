@@ -84,6 +84,8 @@
   let previewTick = null;
   let previewSeq = 0;
   let previewElapsed = 0;
+  let previewToken = "";
+  let previewProgress = null;
   let draft = null;
   // 上一次任务的「跳过 / 异常」两组曲目，供队列抽屉使用
   let lastQueues = { skipped: [], failed: [] };
@@ -571,12 +573,20 @@
         genBtn.textContent = "生成中…";
       }
       $("#wash-run").disabled = true;
+      const p = previewProgress || { phase: "init", processed: 0, total: 0 };
+      const total = Number(p.total || 0);
+      const done = Math.min(Number(p.processed || 0), total || Number.MAX_SAFE_INTEGER);
+      const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      const phaseText = total
+        ? `正在扫描 ${fmtNum(done)} / ${fmtNum(total)}（${pct}%）`
+        : "正在统计处理范围…";
       box.innerHTML = `
         <div class="preview-loading">
           <span class="spinner"></span>
-          <div>
-            <div style="font-size:12.5px">正在扫描曲库并计算处理清单…</div>
-            <div class="muted" style="font-size:11.5px;margin-top:3px" id="preview-elapsed">已用 0 秒 · 曲目多时需要几十秒，请勿离开本页</div>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:12.5px" id="preview-phase">${phaseText}</div>
+            <div class="preview-bar"><i id="preview-bar-fill" style="width:${total ? pct : 0}%"></i></div>
+            <div class="muted" style="font-size:11.5px;margin-top:4px" id="preview-elapsed">已用 0 秒</div>
           </div>
         </div>`;
       return;
@@ -605,23 +615,28 @@
       ${preview.cover_blocked
         ? `<div class="cover-mode-alert" style="margin-bottom:10px">目录封面模式：${esc(preview.cover_blocked.reason)}。本次不拉取、也不写入封面，只处理封面以外的元数据。</div>`
         : ""}
-      <div class="preview-stats">
-        <div class="preview-stat">
-          <b>${fmtNum(preview.affected_tracks != null ? preview.affected_tracks : preview.tracks)}</b>
-          <span>首单曲受影响（${fmtNum(preview.affected_albums != null ? preview.affected_albums : preview.albums)} 张专辑）</span>
+      <div class="preview-scope">
+        <div class="preview-line">
+          <span>目录 cover.jpg</span>
+          <b>${fmtNum(preview.cover_folder_writes || 0)} 张专辑</b>
+          <em>只写图片，不动音频</em>
         </div>
-        ${preview.cover_folder_writes
-          ? `<div class="preview-stat">
-          <b>${fmtNum(preview.cover_folder_writes)}</b>
-          <span>张专辑 cover.jpg ${preview.cover_embed_tracks ? "写入" : "写入（不改音频）"}</span>
-        </div>`
-          : ""}
+        <div class="preview-line">
+          <span>内嵌封面</span>
+          <b>${fmtNum(preview.cover_embed_tracks || 0)} 首单曲</b>
+          <em>会重写音频文件</em>
+        </div>
+        <div class="preview-line">
+          <span>标签 / 歌词</span>
+          <b>${fmtNum(preview.tag_tracks || 0)} 首单曲</b>
+          <em>与封面分开统计</em>
+        </div>
       </div>
       ${breakdownHtml(preview)}
       <div class="muted" style="font-size:11.5px;margin-top:8px">
         标签完整 ${fmtNum(preview.affected_tagged || 0)} 首 · 待补全 ${fmtNum(preview.affected_tags_incomplete != null ? preview.affected_tags_incomplete : Math.max(0, (preview.affected_tracks || 0) - (preview.affected_tagged || 0)))} 首 · 扫描范围：${fmtNum(preview.scope.albums)} 张专辑 / ${fmtNum(preview.scope.tracks)} 首曲目
       </div>
-      <div class="muted" style="font-size:11.5px;margin-top:4px">待处理 ${fmtNum(total)} 项：封面 ${fmtNum(preview.albums)} 张专辑${(preview.destructive && preview.destructive.album_covers) ? `（另删 cover.jpg ${fmtNum(preview.destructive.album_covers)} 张）` : ""}、标签/歌词 ${fmtNum(preview.tracks)} 首曲目${previewElapsed ? ` · 预览耗时 ${previewElapsed < 0.1 ? "不足 0.1" : previewElapsed.toFixed(1)} 秒` : ""}</div>
+      <div class="muted" style="font-size:11.5px;margin-top:4px">合计待处理 ${fmtNum(total)} 项${preview.cover_blocked ? "（本次不处理封面）" : ""}${previewElapsed ? ` · 预览耗时 ${previewElapsed < 0.1 ? "不足 0.1" : previewElapsed.toFixed(1)} 秒` : ""}</div>
       ${dangerSummaryHtml(preview)}
       ${samples ? `<div class="sample-list">${samples}</div>` : ""}
       ${total > sampleCount ? `<button class="btn sm ghost" id="preview-all" style="margin-top:10px;width:100%">查看全部 ${fmtNum(total)} 项</button>` : ""}`;
@@ -910,18 +925,39 @@
     previewBusy = true;
     previewStartedAt = Date.now();
     previewElapsed = 0;
+    previewProgress = null;
+    previewToken = `p${Date.now()}${Math.floor(Math.random() * 100000)}`;
     paintPreview();
     if (previewTick) clearInterval(previewTick);
-    previewTick = setInterval(() => {
-      const node = $("#preview-elapsed");
-      if (!node) return;
+    previewTick = setInterval(async () => {
       const sec = Math.round((Date.now() - previewStartedAt) / 1000);
-      node.textContent = `已用 ${sec} 秒 · 曲目多时需要几十秒，请勿离开本页`;
-    }, 500);
+      try {
+        const data = await api(
+          `/api/studio/wash/preview/progress?token=${encodeURIComponent(previewToken)}`
+        );
+        if (seq !== previewSeq) return;
+        if (data && data.total) previewProgress = data;
+      } catch (err) {
+        /* 进度接口失败不影响预览本身 */
+      }
+      const phaseNode = $("#preview-phase");
+      const barNode = $("#preview-bar-fill");
+      const elapsedNode = $("#preview-elapsed");
+      const total = Number((previewProgress || {}).total || 0);
+      const done = Math.min(Number((previewProgress || {}).processed || 0), total || Number.MAX_SAFE_INTEGER);
+      const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      if (phaseNode) {
+        phaseNode.textContent = total
+          ? `正在扫描 ${fmtNum(done)} / ${fmtNum(total)}（${pct}%）`
+          : "正在统计处理范围…";
+      }
+      if (barNode && total) barNode.style.width = `${pct}%`;
+      if (elapsedNode) elapsedNode.textContent = `已用 ${sec} 秒`;
+    }, 600);
     try {
       const resp = await api("/api/studio/wash/preview", {
         method: "POST",
-        body: { scope: scopePayload(), actions },
+        body: { scope: scopePayload(), actions, token: previewToken },
       });
       if (seq !== previewSeq) return;
       preview = resp;
@@ -1205,6 +1241,9 @@
         const mode = modeBtn.dataset.coverMode;
         if (!draft || (draft.cover.cover_mode || "embed") === mode) return;
         draft.cover.cover_mode = mode;
+        // 换封面模式会改变「写哪里、多少单曲受影响」，旧预览必须作废
+        preview = null;
+        previewElapsed = 0;
         markParamsDirty();
         if (mode === "folder") {
           // 选目录封面时先提示「正在检测目录结构是否规范」，检测完再决定是否标红禁用
