@@ -417,11 +417,11 @@ def list_albums(library_id: int | None, filter_key: str = "all",
 
     items = [item for item in items if _match(item)]
     if query:
-        # 专辑模式下也要能按曲名搜到专辑，并提示命中的曲目数
+        # 专辑模式下也要能按曲名/文件名搜到专辑，并提示命中的曲目数
         hits: dict[int, int] = {}
         for track in tracks:
             text = " ".join(
-                str(track[k] or "") for k in ("title", "artist", "album")
+                str(track[k] or "") for k in ("title", "artist", "album", "filename")
             ).lower()
             if query in text and track["album_id"]:
                 hits[track["album_id"]] = hits.get(track["album_id"], 0) + 1

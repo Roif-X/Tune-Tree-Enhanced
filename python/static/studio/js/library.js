@@ -79,7 +79,7 @@
             </div>
             <label class="search-box">
               ${icon("search")}
-              <input type="text" id="lib-q" placeholder="${mode === "tracks" ? "搜索曲名、艺术家或专辑…" : "搜索专辑、艺术家或曲名…"}" value="${esc(lib().q)}">
+              <input type="text" id="lib-q" placeholder="搜索曲名、艺术家、专辑或文件名…" value="${esc(lib().q)}">
             </label>
             <select class="select" id="lib-sort">
               <option value="artist" ${lib().sort === "artist" ? "selected" : ""}>按艺术家排序</option>

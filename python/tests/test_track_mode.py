@@ -74,6 +74,21 @@ def test_list_albums_can_search_by_track_title(library, make_track):
     assert everything["total"] == 2
 
 
+def test_list_albums_can_search_by_filename(library, make_track):
+    """专辑模式也要认文件名：标签写坏了、只剩文件名可认的专辑得能搜到。"""
+    track = make_track(name="07. Hidden Gem.flac", album="文件名专辑", artist="某人")
+    db = get_db()
+    db.execute("UPDATE tracks SET title=? WHERE id=?", ("正式标题", track["id"]))
+    db.commit()
+
+    data = studio_queries.list_albums(library["id"], query="Hidden", size=24)
+    assert data["total"] == 1
+    assert data["items"][0]["id"] == track["album_id"]
+    assert data["items"][0]["query_track_hits"] == 1
+
+    assert studio_queries.list_albums(library["id"], query="正式标题", size=24)["total"] == 1
+
+
 def test_album_facets_are_consistent_with_track_facets(library, make_track):
     make_track(name="01. X.mp3", album="甲", artist="乙")
     make_track(name="01. Y.mp3", album="乙", artist="丙")
