@@ -226,7 +226,11 @@ def _album_rows(library_id: int | None, album_id: int | None = None) -> list:
                (SELECT t2.path FROM tracks t2 WHERE t2.album_id = al.id
                  ORDER BY t2.id LIMIT 1) AS sample_track_path,
                (SELECT t3.path FROM tracks t3 WHERE t3.album_id = al.id
-                 AND t3.has_cover = 1 ORDER BY t3.id LIMIT 1) AS sample_cover_path
+                 AND t3.has_cover = 1 ORDER BY t3.id LIMIT 1) AS sample_cover_path,
+               (SELECT t3.id FROM tracks t3 WHERE t3.album_id = al.id
+                 AND t3.has_cover = 1 ORDER BY t3.id LIMIT 1) AS sample_cover_track_id,
+               (SELECT t3.title FROM tracks t3 WHERE t3.album_id = al.id
+                 AND t3.has_cover = 1 ORDER BY t3.id LIMIT 1) AS sample_cover_title
         FROM albums al
         LEFT JOIN artists ar ON ar.id = al.artist_id
         LEFT JOIN tracks t ON t.album_id = al.id
@@ -326,6 +330,10 @@ def _decorate_albums(rows, root: Path | None, mode: str | None = None) -> list[d
                     "embedded": embedded_count,
                     "embedded_side": emb.get("side", 0),
                     "embedded_kb": emb.get("kb", 0),
+                    # 内嵌口径下专辑封面取自「第一首有内嵌封面的曲目」，
+                    # 把这首点出来，用户才知道 N×N 到底是谁的图。
+                    "embedded_track_id": row["sample_cover_track_id"],
+                    "embedded_track_title": row["sample_cover_title"] or "",
                     "side": shown_side,
                     "kb": shown_kb,
                     "square": (info if mode == "folder" else emb).get("square", False),

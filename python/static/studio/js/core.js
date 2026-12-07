@@ -313,6 +313,7 @@
     drawerOnClose = onClose || null;
   }
   function closeDrawer() {
+    closeSubDrawer();
     $("#drawer-mask").hidden = true;
     $("#drawer").hidden = true;
     $("#drawer-body").innerHTML = "";
@@ -320,6 +321,30 @@
     if (drawerOnClose) {
       const fn = drawerOnClose;
       drawerOnClose = null;
+      fn();
+    }
+  }
+
+  // ---------------- 二级抽屉（专辑 → 单曲详情） ----------------
+  let subDrawerOnClose = null;
+  function openSubDrawer(title, sub, bodyHtml, footHtml, onClose) {
+    $("#drawer2-title").textContent = title || "详情";
+    $("#drawer2-sub").textContent = sub || "";
+    $("#drawer2-body").innerHTML = bodyHtml || "";
+    $("#drawer2-foot").innerHTML = footHtml || "";
+    $("#drawer2-mask").hidden = false;
+    $("#drawer2").hidden = false;
+    subDrawerOnClose = onClose || null;
+  }
+  function closeSubDrawer() {
+    if ($("#drawer2").hidden) return;
+    $("#drawer2-mask").hidden = true;
+    $("#drawer2").hidden = true;
+    $("#drawer2-body").innerHTML = "";
+    $("#drawer2-foot").innerHTML = "";
+    if (subDrawerOnClose) {
+      const fn = subDrawerOnClose;
+      subDrawerOnClose = null;
       fn();
     }
   }
@@ -381,6 +406,8 @@
     });
     $("#drawer-close").addEventListener("click", closeDrawer);
     $("#drawer-mask").addEventListener("click", closeDrawer);
+    $("#drawer2-close").addEventListener("click", closeSubDrawer);
+    $("#drawer2-mask").addEventListener("click", closeSubDrawer);
     $("#modal-close").addEventListener("click", closeModal);
     $("#modal-mask").addEventListener("click", (event) => {
       if (event.target === $("#modal-mask")) closeModal();
@@ -389,6 +416,7 @@
       if (event.key === "Escape") {
         if (!$("#confirm-mask").hidden) closeConfirm(false);
         else if (!$("#modal").hidden) closeModal();
+        else if (!$("#drawer2").hidden) closeSubDrawer();
         else if (!$("#drawer").hidden) closeDrawer();
       }
     });
@@ -469,6 +497,8 @@
     confirm: confirmBox,
     openDrawer,
     closeDrawer,
+    openSubDrawer,
+    closeSubDrawer,
     openModal,
     closeModal,
     showLogin,

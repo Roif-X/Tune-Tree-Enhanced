@@ -1931,6 +1931,25 @@ def api_track(track_id: int):
     d = dict(row)
     d["lyrics"] = get_lyrics(row["path"]) if row["has_lyrics"] else None
     d["relative_path"] = _relative_path_for_display(row["path"])
+    # 单曲详情要同时交代「内嵌」和「目录」两种封面实况，不能只看当前口径，
+    # 否则内嵌口径下会完全看不到专辑目录里其实有 cover.jpg。
+    from services.studio_queries import (
+        _album_cover_path,
+        _album_row,
+        _current_cover_mode,
+        cover_info,
+        embedded_cover_info,
+        tag_gaps,
+    )
+
+    d["cover_mode"] = _current_cover_mode()
+    d["gaps"] = tag_gaps(row)
+    d["embedded_cover"] = (
+        embedded_cover_info(row["path"]) if row["has_cover"] else {"exists": False, "side": 0, "kb": 0}
+    )
+    album_row = _album_row(row["album_id"]) if row["album_id"] else None
+    album_cover_path = _album_cover_path(album_row, None) if album_row else None
+    d["folder_cover"] = cover_info(album_cover_path) if album_cover_path else {"exists": False, "side": 0, "kb": 0}
     return jsonify(d)
 
 

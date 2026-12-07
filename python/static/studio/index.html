@@ -161,6 +161,20 @@
     <footer class="drawer-foot" id="drawer-foot"></footer>
   </aside>
 
+  <!-- 二级抽屉：专辑抽屉里再点开单曲详情，不覆盖上一层 -->
+  <div class="drawer-mask is-sub" id="drawer2-mask" hidden></div>
+  <aside class="drawer is-sub" id="drawer2" hidden>
+    <header class="drawer-head">
+      <div>
+        <h3 id="drawer2-title">详情</h3>
+        <p id="drawer2-sub"></p>
+      </div>
+      <button class="icon-btn" id="drawer2-close"><svg class="ico"><use href="#i-close"/></svg></button>
+    </header>
+    <div class="drawer-body" id="drawer2-body"></div>
+    <footer class="drawer-foot" id="drawer2-foot"></footer>
+  </aside>
+
   <div class="modal-mask" id="modal-mask" hidden>
     <section class="modal" id="modal" role="dialog" aria-modal="true">
       <header class="modal-head">
@@ -190,6 +204,7 @@
   <script src="/static/studio/js/core.js?v=27"></script>
   <script src="/static/studio/js/overview.js?v=27"></script>
   <script src="/static/studio/js/library.js?v=27"></script>
+  <script src="/static/studio/js/track.js?v=27"></script>
   <script src="/static/studio/js/libraries.js?v=27"></script>
   <script src="/static/studio/js/scrape.js?v=27"></script>
   <script src="/static/studio/js/manual.js?v=27"></script>

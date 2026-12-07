@@ -83,6 +83,9 @@ def test_album_tracks_carry_album_cover_state(library, make_track, mp3_data):
     assert album["cover"]["exists"] is False
     assert album["cover"]["embedded"] == 1
     assert album["cover"]["embedded_side"] == 600
+    # 专辑封面到底取的是哪一首，必须能说清楚（这里是 01 有封面.mp3）
+    assert album["cover"]["embedded_track_id"] == first["id"]
+    assert album["cover"]["embedded_track_title"] == "01 有封面"
 
 
 def test_scan_progress_snapshot(library, make_track, mp3_data):

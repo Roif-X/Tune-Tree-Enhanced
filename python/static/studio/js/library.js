@@ -166,7 +166,7 @@
       ? (item.has_cover ? `<span class="tag ok">有目录封面</span>` : `<span class="tag warn">无目录封面</span>`)
       : "";
     return `
-      <tr class="track-row ${focusId && focusId === item.id ? "is-focus" : ""}" data-track="${item.id}" data-album="${item.album_id || ""}" style="cursor:${item.album_id ? "pointer" : "default"}">
+      <tr class="track-row ${focusId && focusId === item.id ? "is-focus" : ""}" data-track="${item.id}" data-album="${item.album_id || ""}" style="cursor:pointer">
         <td class="num" style="width:34px"><input type="checkbox" class="row-check" data-track-check="${item.id}" ${selected ? "checked" : ""}></td>
         <td class="num" style="width:48px">${item.track_num != null ? String(item.track_num).padStart(2, "0") : "—"}</td>
         <td class="strong" style="max-width:280px">
@@ -180,6 +180,7 @@
         <td style="max-width:180px">${gaps.length ? gaps.map((g) => `<span class="tag warn">缺${esc(g)}</span>`).join(" ") : `<span class="tag ok">完整</span>`}</td>
         <td style="width:132px;white-space:nowrap">
           <button class="btn sm ghost" data-manual-track="${item.id}">手动刮削</button>
+          ${item.album_id ? `<button class="icon-btn" data-album-link="${item.album_id}" title="查看所属专辑">${icon("chevron")}</button>` : ""}
         </td>
       </tr>`;
   }
@@ -196,17 +197,17 @@
         ? `<div class="table-wrap"><table class="table">
              <thead><tr><th></th><th>#</th><th>标题</th><th>艺术家</th><th>专辑</th><th>格式</th><th>标签状态</th><th>缺失字段</th><th>操作</th></tr></thead>
              <tbody>${rows}</tbody></table></div>
-             <div class="muted" style="font-size:11.5px;margin-top:8px">勾选一首可直接「手动刮削」；勾选多首可加入「刷洗队列」并跳到刷洗页。点击行的其他位置可跳转到所属专辑。</div>`
+             <div class="muted" style="font-size:11.5px;margin-top:8px">点击任意一行查看单曲详情；行尾箭头可直接跳到所属专辑。勾选一首可「手动刮削」，勾选多首可加入「刷洗队列」。</div>`
         : `<div class="empty">${icon("library")}<div>该筛选条件下没有曲目</div><div class="muted" style="margin-top:6px">试试换个筛选条件，或先扫描曲库</div></div>`;
       grid.querySelectorAll(".track-row").forEach((node) => {
         node.addEventListener("click", (event) => {
           if (event.target.closest("[data-track-check]") || event.target.closest("[data-manual-track]")) return;
-          const albumId = Number(node.dataset.album || 0);
-          if (!albumId) {
-            toast("这条曲目还没有归属专辑，先刮削或整理后才能跳转", "warn");
+          const albumLink = event.target.closest("[data-album-link]");
+          if (albumLink) {
+            openAlbum(Number(albumLink.dataset.albumLink), Number(node.dataset.track));
             return;
           }
-          openAlbum(albumId, Number(node.dataset.track));
+          window.TT.openTrackDetail(Number(node.dataset.track));
         });
       });
       grid.querySelectorAll("[data-track-check]").forEach((box) => {
@@ -366,7 +367,10 @@
     const isFolder = cover.mode === "folder";
     if (cover.exists && cover.side) {
       const label = isFolder ? "目录专辑封面" : "内嵌封面";
-      return `<div class="hint-box" style="margin-bottom:12px">${label} ${cover.side}×${cover.side} 像素 · ${cover.kb || 0} KB</div>`;
+      const from = !isFolder && cover.embedded_track_title
+        ? `，取自「${esc(cover.embedded_track_title)}」`
+        : "";
+      return `<div class="hint-box" style="margin-bottom:12px">${label} ${cover.side}×${cover.side} 像素 · ${cover.kb || 0} KB${from}</div>`;
     }
     if (!isFolder && focusTrack && focusTrack.has_cover) {
       const side = focusTrack.embedded_side || 0;
@@ -374,6 +378,11 @@
       const size = side ? ` ${side}×${side} 像素` : "";
       const rest = missing > 0 ? `；同专辑还有 ${missing} 首缺内嵌封面，可在「刷洗元数据」中补全。` : "";
       return `<div class="hint-box" style="margin-bottom:12px">本曲内嵌封面${size} · ${focusTrack.embedded_kb || 0} KB${rest}</div>`;
+    }
+    if (!isFolder && !focusTrack && cover.embedded > 0) {
+      const sample = cover.embedded_track_title ? `，样本取自「${esc(cover.embedded_track_title)}」` : "";
+      const side = cover.embedded_side ? `（${cover.embedded_side}×${cover.embedded_side} 像素）` : "";
+      return `<div class="hint-box warn" style="margin-bottom:12px">内嵌封面不完整：${cover.embedded}/${total} 首有${sample}${side}。整张专辑要全部曲目都有内嵌，才算「有封面」。</div>`;
     }
     const subject = !isFolder && focusTrack ? "本曲" : "该专辑";
     const label = isFolder ? "目录封面" : "内嵌封面";
@@ -425,7 +434,7 @@
     const rows = tracks
       .map(
         (track) => `
-        <tr ${focusTrackId === track.id ? `class="is-focus" id="focus-track"` : ""}>
+        <tr ${focusTrackId === track.id ? `class="is-focus" id="focus-track"` : ""} data-track-open="${track.id}" style="cursor:pointer">
           <td class="num" style="width:44px">${track.track_num != null ? String(track.track_num).padStart(2, "0") : "—"}</td>
           <td class="strong" style="max-width:260px">
             <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(track.title || track.filename)}</div>
@@ -489,6 +498,12 @@
       btn.addEventListener("click", (event) => {
         event.stopPropagation();
         window.TT.openManualScrape(Number(btn.dataset.manualTrack));
+      });
+    });
+    $$("#drawer-body [data-track-open]").forEach((row) => {
+      row.addEventListener("click", (event) => {
+        if (event.target.closest("[data-manual-track]")) return;
+        window.TT.openTrackDetail(Number(row.dataset.trackOpen), { sub: true });
       });
     });
 
@@ -616,5 +631,5 @@
   }
 
   window.Views = window.Views || {};
-  window.Views.library = { render, get data() { return data; }, reload: load };
+  window.Views.library = { render, openAlbum, get data() { return data; }, reload: load };
 })();

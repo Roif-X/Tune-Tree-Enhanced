@@ -927,6 +927,15 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .drawer-foot { padding: 12px 22px; border-top: 1px solid var(--border-soft); display: flex; gap: 8px; justify-content: flex-end; }
 .drawer-foot:empty { display: none; }
 
+/* 二级抽屉压在专辑抽屉之上，留出左侧一条母面板，层级一眼可辨 */
+.drawer-mask.is-sub { z-index: 42; background: rgba(4, 6, 8, 0.35); backdrop-filter: none; }
+.drawer.is-sub {
+  z-index: 43;
+  width: min(560px, 88vw);
+  border-left: 1px solid var(--border);
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.45);
+}
+
 .album-hero { display: flex; gap: 18px; margin-bottom: 18px; flex-wrap: wrap; }
 .album-hero img, .album-hero .ph {
   width: 168px; height: 168px;
@@ -943,6 +952,61 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .hero-stats { display: flex; gap: 12px 22px; margin-top: 14px; flex-wrap: wrap; }
 .hero-stats div b { display: block; font-size: 17px; font-variant-numeric: tabular-nums; }
 .hero-stats div span { font-size: 11px; color: var(--text-3); }
+
+/* ---------------- 单曲详情 ---------------- */
+.tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.section-title {
+  margin: 20px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+}
+.kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px 18px;
+}
+.kv-grid > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.kv-grid span { font-size: 11px; color: var(--text-3); }
+.kv-grid b { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-body .path {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 10px;
+  word-break: break-all;
+}
+.cover-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.cover-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel-2);
+  min-width: 0;
+}
+.cover-cell img, .cover-cell .ph {
+  width: 56px; height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+.cover-cell .ph { display: grid; place-items: center; background: var(--panel-3); color: var(--text-3); }
+.cover-cell b { font-size: 12.5px; }
+.cover-cell .muted { font-size: 11.5px; margin-top: 2px; }
+.lyric-preview {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+  padding: 12px 14px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
 
 /* ---------------- 中央弹窗 ---------------- */
 .modal-mask {
