@@ -329,6 +329,7 @@
       if (!resp.ok) throw new Error(resp.error || "写入失败");
       toast("已按选中的候选覆盖标签", "success");
       closeModal();
+      document.dispatchEvent(new CustomEvent("tt:track-updated", { detail: { id: current.track.id } }));
       if (window.App && window.App.refreshCurrent) window.App.refreshCurrent();
     } catch (err) {
       toast(err.message, "error");

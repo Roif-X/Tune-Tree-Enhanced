@@ -147,9 +147,12 @@
       ${lyricsPanel(t)}`;
   }
 
+  let activeDetail = null;
+
   async function openTrackDetail(trackId, opts) {
     const options = opts || {};
     const asSub = !!options.sub;
+    activeDetail = { id: Number(trackId), sub: asSub };
     const bodySel = asSub ? "#drawer2-body" : "#drawer-body";
     const open = asSub ? openSubDrawer : openDrawer;
     const close = asSub ? closeSubDrawer : closeDrawer;
@@ -195,4 +198,11 @@
   }
 
   window.TT.openTrackDetail = openTrackDetail;
+
+  // 手动刮削写入后，如果详情正开着同一条，就重新拉一遍，别停在旧数据上
+  document.addEventListener("tt:track-updated", (event) => {
+    if (!activeDetail || Number((event.detail || {}).id) !== activeDetail.id) return;
+    const open = activeDetail.sub ? $("#drawer2") : $("#drawer");
+    if (open && !open.hidden) openTrackDetail(activeDetail.id, { sub: activeDetail.sub });
+  });
 })();
