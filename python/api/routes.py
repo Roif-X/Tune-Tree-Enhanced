@@ -2869,11 +2869,18 @@ def api_apply_scraped_metadata(track_id: int):
     if not data:
         return jsonify({"ok": False, "error": "缺少数据"}), 400
     try:
-        # 准备元数据更新
+        # scope 指定本次强制覆盖哪些字段；未列出的字段保持本地原值。
+        # 选中但音源没有值的字段按「清空本地标签」处理（空字符串会删 tag）。
+        scope = data.get("scope")
+        scope_set = set(scope) if isinstance(scope, list) and scope else None
+
         meta_fields = {}
         for key in ["title", "artist", "album", "album_artist", "year", "track_num"]:
-            if key in data and data[key] is not None:
-                meta_fields[key] = data[key]
+            if scope_set is not None and key not in scope_set:
+                continue
+            if key in data:
+                value = data[key]
+                meta_fields[key] = "" if value is None else value
 
         # 更新元数据标签
         updated = {}
@@ -2885,7 +2892,15 @@ def api_apply_scraped_metadata(track_id: int):
                     update_track_metadata(track_id, {"organized": 0})
                     _relink_track_artist_album(track_id)
         cover_updated = False
-        if data.get("_cover_data"):
+        cover_selected = scope_set is None or "cover" in scope_set
+        if cover_selected and not data.get("_cover_data") and scope_set is not None:
+            # 勾了封面但音源没有图：强制清空本曲内嵌封面
+            from utils.metadata import remove_cover
+
+            if remove_cover(row["path"]):
+                update_track_metadata(track_id, {"has_cover": 0})
+                cover_updated = True
+        if cover_selected and data.get("_cover_data"):
             try:
                 cover_data = base64.b64decode(data["_cover_data"])
             except Exception:  # noqa: BLE001
@@ -2946,11 +2961,13 @@ def api_apply_scraped_metadata(track_id: int):
                             elif not album["cover_path"] and file_exists:
                                 update_album_repo(album_id, cover_path=cover_file_path)
 
-        # 更新歌词
+        # 更新歌词：勾了歌词但音源没有 → 清空本地歌词
         lyrics_updated = False
-        if data.get("lyrics") is not None:
-            write_lyrics(row["path"], data["lyrics"])
-            has_lyrics = 1 if data["lyrics"] else 0
+        lyrics_selected = scope_set is None or "lyrics" in scope_set
+        if lyrics_selected and (scope_set is not None or data.get("lyrics") is not None):
+            lyrics = data.get("lyrics") or ""
+            write_lyrics(row["path"], lyrics)
+            has_lyrics = 1 if lyrics else 0
             update_track_metadata(track_id, {"has_lyrics": has_lyrics})
             lyrics_updated = True
         add_op_log(

@@ -174,14 +174,16 @@
     const cand = (current.results || [])[idx];
     if (!cand) return;
     const label = target === "folder" ? "目录封面 cover.jpg" : "本曲内嵌封面";
-    const side = preferredSide();
+    const tier = await chooseCoverTier(cand);
+    if (!tier || tier.key === "none") return;
+    const side = tier.key === "original" ? 0 : Number(tier.key);
     const scopeText =
       target === "folder"
         ? `写进「${current.track.album || "该专辑"}」所在目录的 cover.jpg，音频文件与内嵌标签不会被改动。`
         : "只替换本曲的内嵌封面，标签与歌词不会被改动。";
     const ok = await window.TT.confirm(
       `把这张图作为${target === "folder" ? "目录封面" : "内嵌封面"}？`,
-      `${scopeText}\n按${side ? `刮削中心首选边长 ${side} px` : "音源原图"}写入，尺寸超限时会等比压缩。`,
+      `${scopeText}\n写入尺寸：${side ? `${side} px（超限等比压缩）` : "音源原图"}。`,
       "写入封面"
     );
     if (!ok) return;
@@ -370,6 +372,87 @@
     });
   }
 
+  // ---------------- 覆盖范围选择 ----------------
+  const SCOPE_FIELDS = [
+    { key: "title", label: "标题" },
+    { key: "artist", label: "艺术家" },
+    { key: "album_artist", label: "专辑艺术家" },
+    { key: "album", label: "专辑" },
+    { key: "year", label: "年份" },
+    { key: "track_num", label: "音轨号" },
+    { key: "cover", label: "封面", special: true },
+    { key: "lyrics", label: "歌词", special: true },
+  ];
+
+  function scopeHasSource(key, cand) {
+    if (key === "cover") return hasCover(cand);
+    if (key === "lyrics") return !!cand.lyrics;
+    return !!(cand[key] || (key === "album_artist" && cand.album_artist));
+  }
+
+  function scopeWillClear(key, cand, payload) {
+    if (key === "cover") return !hasCover(cand);
+    if (key === "lyrics") return !cand.lyrics;
+    return !payload[key];
+  }
+
+  // 返回 null=取消，数组=本次强制覆盖的字段
+  function chooseScope(cand, payload) {
+    const defaults = SCOPE_FIELDS.filter((f) => scopeHasSource(f.key, cand)).map((f) => f.key);
+    const rows = SCOPE_FIELDS.map((f) => {
+      const hasSrc = scopeHasSource(f.key, cand);
+      const willClear = scopeWillClear(f.key, cand, payload);
+      return `<label class="scope-row${willClear ? " is-clear" : ""}">
+        <input type="checkbox" data-scope="${f.key}" ${defaults.includes(f.key) ? "checked" : ""}>
+        <span class="scope-name">${esc(f.label)}</span>
+        <span class="scope-src">${hasSrc ? "音源有值" : "音源无"}</span>
+        <span class="scope-warn" data-warn="${f.key}">${willClear ? "勾选将清除本地" : ""}</span>
+      </label>`;
+    }).join("");;
+    return new Promise((resolve) => {
+      const mask = document.createElement("div");
+      mask.className = "confirm-mask";
+      mask.innerHTML = `
+        <div class="confirm-card scope-card">
+          <h3>选择覆盖范围</h3>
+          <p>勾选的字段按音源强制覆盖；未勾选的保留本地原值。默认只勾音源已有的数据。</p>
+          <div class="scope-list">${rows}</div>
+          <p class="scope-tip">音源没有值的字段被勾选时，会清空本地对应数据。</p>
+          <div class="confirm-actions">
+            <button class="btn ghost" data-scope-cancel>取消</button>
+            <button class="btn primary" data-scope-ok>按此范围覆盖</button>
+          </div>
+        </div>`;
+      document.body.appendChild(mask);
+      const boxes = Array.from(mask.querySelectorAll("[data-scope]"));
+      const sync = () => {
+        boxes.forEach((box) => {
+          const key = box.dataset.scope;
+          const warn = mask.querySelector(`[data-warn="${key}"]`);
+          if (!warn) return;
+          const willClear = scopeWillClear(key, cand, payload);
+          warn.textContent = willClear ? (box.checked ? "将清除本地" : "勾选将清除本地") : "";
+        });
+      };
+      boxes.forEach((box) => box.addEventListener("change", sync));
+      sync();
+      const finish = (value) => {
+        mask.remove();
+        document.removeEventListener("keydown", onKey);
+        resolve(value);
+      };
+      const onKey = (event) => {
+        if (event.key === "Escape") finish(null);
+      };
+      mask.addEventListener("click", (event) => {
+        if (event.target.closest("[data-scope-ok]")) {
+          finish(Array.from(mask.querySelectorAll("[data-scope]:checked")).map((b) => b.dataset.scope));
+        } else if (event.target === mask || event.target.closest("[data-scope-cancel]")) finish(null);
+      });
+      document.addEventListener("keydown", onKey);
+    });
+  }
+
   // ---------------- 应用候选 ----------------
   async function applyCandidate(idx) {
     if (!current) return;
@@ -377,48 +460,77 @@
     if (!cand) return;
     const fields = readFields();
     const payload = {
-      title: fields.title || cand.title,
-      artist: fields.artist || cand.artist,
-      album: fields.album || cand.album,
-      year: fields.year || cand.year || null,
-      track_num: fields.track_num || cand.track_num || null,
+      title: fields.title || cand.title || "",
+      artist: fields.artist || cand.artist || "",
+      album: fields.album || cand.album || "",
+      year: fields.year || cand.year || "",
+      track_num: fields.track_num || cand.track_num || "",
     };
-    if (fields.album_artist) payload.album_artist = fields.album_artist;
+    if (fields.album_artist || cand.album_artist) {
+      payload.album_artist = fields.album_artist || cand.album_artist || "";
+    }
+
+    const scope = await chooseScope(cand, payload);
+    if (!scope) return;
+    let scopeKeys = scope;
 
     let coverInfo = "";
-    if (hasCover(cand)) {
-      const tier = await chooseCoverTier(cand);
-      if (!tier) return;
-      if (tier.key === "none") {
-        coverInfo = "，保留当前封面";
-      } else {
-        const maxSide = tier.key === "original" ? 0 : Number(tier.key);
-        try {
-          const cover = await fetchOriginalCover(cand, maxSide);
-          if (!cover.ok) throw new Error(cover.error || "获取原图封面失败");
-          payload._cover_data = cover.data;
-          coverInfo = `，并替换内嵌封面（${cover.width}×${cover.height}，${Math.max(1, Math.round(cover.bytes / 1024))} KB）`;
-        } catch (err) {
-          toast(err.message, "error");
-          return;
+    if (scopeKeys.includes("cover")) {
+      if (hasCover(cand)) {
+        const tier = await chooseCoverTier(cand);
+        if (!tier) return;
+        if (tier.key === "none") {
+          scopeKeys = scopeKeys.filter((k) => k !== "cover");
+          coverInfo = "，保留当前封面";
+        } else {
+          const maxSide = tier.key === "original" ? 0 : Number(tier.key);
+          try {
+            const cover = await fetchOriginalCover(cand, maxSide);
+            if (!cover.ok) throw new Error(cover.error || "获取原图封面失败");
+            payload._cover_data = cover.data;
+            payload._max_side = maxSide;
+            coverInfo = `，封面 ${cover.width}×${cover.height}`;
+          } catch (err) {
+            toast(err.message, "error");
+            return;
+          }
         }
+      } else {
+        coverInfo = "，并清除本曲内嵌封面（音源无封面）";
       }
+    } else {
+      coverInfo = "，保留当前封面";
     }
-    if (cand.lyrics) payload.lyrics = cand.lyrics;
+
+    const clearKeys = scopeKeys.filter((k) => k !== "cover" && scopeWillClear(k, cand, payload));
+    if (clearKeys.length) {
+      const names = clearKeys.map((k) => SCOPE_FIELDS.find((f) => f.key === k).label).join("、");
+      coverInfo += `；以下字段音源无值，将清空本地：${names}`;
+    }
+    if (scopeKeys.includes("lyrics") && cand.lyrics) payload.lyrics = cand.lyrics;
+
+    const writeLabels = scopeKeys
+      .filter((k) => k !== "cover" && k !== "lyrics" && payload[k])
+      .map((k) => SCOPE_FIELDS.find((f) => f.key === k).label);
+    const summary = [
+      writeLabels.length ? `写入 ${writeLabels.join("、")}` : "",
+      scopeKeys.includes("lyrics") ? (cand.lyrics ? "写入歌词" : "清空歌词") : "",
+    ].filter(Boolean).join("；");
 
     const ok = await window.TT.confirm(
-      "强制覆盖这条曲目的标签？",
-      `将写入：${payload.title} / ${payload.artist || "未知艺术家"} / ${payload.album || "未知专辑"}${coverInfo}${cand.lyrics ? "，并替换歌词" : ""}。原标签会被直接覆盖，不做备份。`,
+      "强制覆盖这条曲目的元数据？",
+      `覆盖范围：${summary || "不写标签"}${coverInfo}。未勾选的字段保持不变；原数据会被直接覆盖，不做备份。`,
       "覆盖写入"
     );
     if (!ok) return;
     try {
+      payload.scope = scopeKeys;
       const resp = await api(`/api/tracks/${current.track.id}/apply-scrape`, {
         method: "POST",
         body: payload,
       });
       if (!resp.ok) throw new Error(resp.error || "写入失败");
-      toast("已按选中的候选覆盖标签", "success");
+      toast("已按选中范围覆盖", "success");
       closeModal();
       document.dispatchEvent(new CustomEvent("tt:track-updated", { detail: { id: current.track.id } }));
       if (window.App && window.App.refreshCurrent) window.App.refreshCurrent();
