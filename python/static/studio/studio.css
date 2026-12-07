@@ -1009,6 +1009,7 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 }
 .manual-cand-main { flex: 1; min-width: 0; }
 .manual-thumb {
+  position: relative;
   width: 168px; height: 168px;
   border-radius: 14px;
   overflow: hidden;
@@ -1024,6 +1025,16 @@ html[data-theme="light"] .album-cover { box-shadow: 0 8px 20px rgba(15, 25, 35, 
 .manual-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .manual-thumb .ico { width: 32px; height: 32px; opacity: .5; }
 .manual-thumb.is-empty { background: repeating-linear-gradient(135deg, var(--panel-3), var(--panel-3) 8px, var(--panel) 8px, var(--panel) 16px); }
+.manual-thumb-side {
+  position: absolute;
+  left: 8px; bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
 
 /* 封面画质挡位 */
 .tier-card { width: min(520px, 100%); }

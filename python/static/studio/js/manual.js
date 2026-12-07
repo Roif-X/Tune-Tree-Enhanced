@@ -74,11 +74,25 @@
     return `<span class="tag ${cls}" title="匹配度">匹配 ${s.toFixed(0)}</span>`;
   }
 
+  function thumbSrc(r) {
+    if (r._cover_data) return `data:image/jpeg;base64,${r._cover_data}`;
+    return r._cover_url || "";
+  }
+
+  function hasCover(r) {
+    return !!(r._cover_data || r._cover_url || r._has_cover);
+  }
+
   function candidateThumb(r) {
-    if (!r._cover_data) {
+    const src = thumbSrc(r);
+    const side = Number(r._cover_max_side || 0);
+    if (!src) {
       return `<div class="manual-thumb is-empty">${icon("image")}<span>无封面</span></div>`;
     }
-    return `<div class="manual-thumb"><img src="data:image/jpeg;base64,${r._cover_data}" alt="" data-cover-size="${r._api || ""}"></div>`;
+    return `<div class="manual-thumb">
+      <img src="${esc(src)}" alt="">
+      <span class="manual-thumb-side">${side ? `最高 ${side}px` : "分辨率未知"}</span>
+    </div>`;
   }
 
   function resultsHtml() {
@@ -99,7 +113,7 @@
             <b>${esc(r.title || "—")}</b>
             ${scoreTag(r._match_score)}
             <span class="tag">${esc(SOURCE_LABEL[r._api] || r._source || "未知音源")}</span>
-            ${r._has_cover ? `<span class="tag ok">含封面</span>` : `<span class="tag">无封面</span>`}
+            ${hasCover(r) ? `<span class="tag ok">含封面</span>` : `<span class="tag">无封面</span>`}
             ${r.lyrics ? `<span class="tag ok">含歌词</span>` : `<span class="tag">无歌词</span>`}
           </div>
           <div class="muted" style="font-size:11.5px;margin-top:6px">
@@ -182,12 +196,18 @@
     return side > 0 ? side : 0;
   }
 
-  function tierOptions(w, h) {
-    const longest = Math.max(w, h);
+  function tierOptions(maxSide) {
     const preferred = preferredSide();
-    const tiers = [{ key: "original", label: "原图", desc: `${w}×${h}，不缩放不重编码` }];
-    [1000, 800, 600, 400].forEach((side) => {
-      if (side >= longest) return;
+    const known = maxSide > 0;
+    const tiers = [
+      {
+        key: "original",
+        label: "原图",
+        desc: known ? `按音源原图写入，最高 ${maxSide}px` : "按音源原图写入，分辨率以实际取到为准",
+      },
+    ];
+    [2000, 1500, 1000, 800, 600, 400].forEach((side) => {
+      if (known && side >= maxSide) return;
       tiers.push({
         key: String(side),
         label: `${side} px`,
@@ -199,74 +219,63 @@
     return tiers;
   }
 
-  function chooseCoverTier(cand) {
+  async function chooseCoverTier(cand) {
+    let maxSide = Number(cand._cover_max_side || 0);
+    if (!maxSide) {
+      maxSide = await new Promise((resolve) => {
+        const probe = new Image();
+        probe.onload = () => resolve(Math.max(probe.naturalWidth, probe.naturalHeight));
+        probe.onerror = () => resolve(0);
+        probe.src = thumbSrc(cand);
+      });
+    }
     return new Promise((resolve) => {
-      const src = `data:image/jpeg;base64,${cand._cover_data}`;
-      const probe = new Image();
-      probe.onerror = () => resolve({ key: "original" });
-      probe.onload = () => {
-        const w = probe.naturalWidth;
-        const h = probe.naturalHeight;
-        const tiers = tierOptions(w, h);
-        const def = tiers.find((t) => t.preferred) || tiers[0];
-        const mask = document.createElement("div");
-        mask.className = "confirm-mask";
-        mask.innerHTML = `
-          <div class="confirm-card tier-card">
-            <h3>选择封面画质挡位</h3>
-            <p>候选封面原图 ${w}×${h} 像素（约 ${Math.max(1, Math.round((cand._cover_data.length * 3) / 4 / 1024))} KB）。选中挡位后仍会再确认一次才写入。</p>
-            <div class="tier-options">
-              ${tiers
-                .map(
-                  (t) => `
-                <button class="tier-option${t.key === def.key ? " is-default" : ""}" data-tier="${t.key}">
-                  <b>${esc(t.label)}${t.preferred ? `<span class="tag ok">首选</span>` : ""}</b>
-                  <span>${esc(t.desc)}</span>
-                </button>`
-                )
-                .join("")}
-            </div>
-            <div class="confirm-actions"><button class="btn ghost" data-tier-cancel>取消</button></div>
-          </div>`;
-        document.body.appendChild(mask);
-        const finish = (value) => {
-          mask.remove();
-          document.removeEventListener("keydown", onKey);
-          resolve(value);
-        };
-        const onKey = (event) => {
-          if (event.key === "Escape") finish(null);
-        };
-        mask.addEventListener("click", (event) => {
-          const tierBtn = event.target.closest("[data-tier]");
-          if (tierBtn) finish({ key: tierBtn.dataset.tier });
-          else if (event.target === mask || event.target.closest("[data-tier-cancel]")) finish(null);
-        });
-        document.addEventListener("keydown", onKey);
+      const tiers = tierOptions(maxSide);
+      const def = tiers.find((t) => t.preferred) || tiers[0];
+      const mask = document.createElement("div");
+      mask.className = "confirm-mask";
+      mask.innerHTML = `
+        <div class="confirm-card tier-card">
+          <h3>选择封面画质挡位</h3>
+          <p>缩略图仅用于预览，写入时会按音源原图重新获取${maxSide ? `（最高 ${maxSide}px）` : ""}。选中挡位后仍会再确认一次。</p>
+          <div class="tier-options">
+            ${tiers
+              .map(
+                (t) => `
+              <button class="tier-option${t.key === def.key ? " is-default" : ""}" data-tier="${t.key}">
+                <b>${esc(t.label)}${t.preferred ? `<span class="tag ok">首选</span>` : ""}</b>
+                <span>${esc(t.desc)}</span>
+              </button>`
+              )
+              .join("")}
+          </div>
+          <div class="confirm-actions"><button class="btn ghost" data-tier-cancel>取消</button></div>
+        </div>`;
+      document.body.appendChild(mask);
+      const finish = (value) => {
+        mask.remove();
+        document.removeEventListener("keydown", onKey);
+        resolve(value);
       };
-      probe.src = src;
+      const onKey = (event) => {
+        if (event.key === "Escape") finish(null);
+      };
+      mask.addEventListener("click", (event) => {
+        const tierBtn = event.target.closest("[data-tier]");
+        if (tierBtn) finish({ key: tierBtn.dataset.tier });
+        else if (event.target === mask || event.target.closest("[data-tier-cancel]")) finish(null);
+      });
+      document.addEventListener("keydown", onKey);
     });
   }
 
-  function resizeCover(dataB64, maxSide) {
-    return new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        const longest = Math.max(img.naturalWidth, img.naturalHeight);
-        if (!maxSide || longest <= maxSide) {
-          resolve({ data: dataB64, side: longest });
-          return;
-        }
-        const scale = maxSide / longest;
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-        const url = canvas.toDataURL("image/jpeg", 0.92);
-        resolve({ data: url.split(",")[1] || "", side: Math.max(canvas.width, canvas.height) });
-      };
-      img.onerror = () => reject(new Error("候选封面解码失败"));
-      img.src = `data:image/jpeg;base64,${dataB64}`;
+  async function fetchOriginalCover(cand, maxSide) {
+    const source = cand._api || cand._source || "";
+    const id = cand._id || "";
+    if (!source || !id) throw new Error("该候选缺少音源标识，无法获取原图，请重新搜索");
+    return api(`/api/tracks/${current.track.id}/cover-fetch`, {
+      method: "POST",
+      body: { source, id, max_side: maxSide },
     });
   }
 
@@ -286,7 +295,7 @@
     if (fields.album_artist) payload.album_artist = fields.album_artist;
 
     let coverInfo = "";
-    if (cand._cover_data) {
+    if (hasCover(cand)) {
       const tier = await chooseCoverTier(cand);
       if (!tier) return;
       if (tier.key === "none") {
@@ -294,9 +303,10 @@
       } else {
         const maxSide = tier.key === "original" ? 0 : Number(tier.key);
         try {
-          const resized = await resizeCover(cand._cover_data, maxSide);
-          payload._cover_data = resized.data;
-          coverInfo = `，并替换内嵌封面（长边 ${resized.side} px）`;
+          const cover = await fetchOriginalCover(cand, maxSide);
+          if (!cover.ok) throw new Error(cover.error || "获取原图封面失败");
+          payload._cover_data = cover.data;
+          coverInfo = `，并替换内嵌封面（${cover.width}×${cover.height}，${Math.max(1, Math.round(cover.bytes / 1024))} KB）`;
         } catch (err) {
           toast(err.message, "error");
           return;

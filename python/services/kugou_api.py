@@ -104,6 +104,7 @@ class KugouApi:
                 logger.warning(f"获取专辑信息失败: {e}")
 
         pic_buffer = io.BytesIO()
+        pic_side = 0
         pic_url = album_img.replace("/{size}/", "/")
         if pic_url:
             try:
@@ -112,6 +113,7 @@ class KugouApi:
                 with Image.open(io.BytesIO(pic_response.content)) as img:
                     if img.mode != 'RGB':
                         img = img.convert('RGB')
+                    pic_side = max(img.size)
                     img.thumbnail((500, 500))
                     pic_buffer = io.BytesIO()
                     img.save(pic_buffer, format='JPEG', quality=85)
@@ -124,5 +126,28 @@ class KugouApi:
             "album": album,
             "year": year,
             "duration": f'{duration // 60}:{duration % 60 // 10}{duration % 60}' if duration else None,
-            "picBuffer": pic_buffer
+            "picBuffer": pic_buffer,
+            "picSide": pic_side
         }
+
+    @classmethod
+    def fetch_cover_original(cls, hash: str) -> Optional[bytes]:
+        """取酷狗原始封面字节（album_img 去掉尺寸段），不缩到 500px。"""
+        header = {'User-Agent': 'Mozilla/5.0 (Windows NT 6.1; WOW64; rv:7.0a1) Gecko/20110623 Firefox/7.0a1 Fennec/7.0a1'}
+        try:
+            song_json = _get_http_session().get(
+                f'http://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash={hash}',
+                headers=header, timeout=10
+            ).json()
+            album_img = song_json.get("album_img", "")
+            if not album_img:
+                return None
+            url = album_img.replace("/{size}/", "/")
+            resp = _get_http_session().get(url, headers=header, timeout=12)
+            resp.raise_for_status()
+            if len(resp.content) < 1000:
+                return None
+            return resp.content
+        except Exception as e:
+            logger.warning(f"获取酷狗原始封面失败 hash={hash}: {e}")
+            return None

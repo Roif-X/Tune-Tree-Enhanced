@@ -3059,6 +3059,61 @@ def api_scrape_source(track_id: int):
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
+@api_bp.route("/api/tracks/<int:track_id>/cover-fetch", methods=["POST"])
+@require_auth
+def api_fetch_candidate_cover(track_id: int):
+    """按候选的音源与 id 重新抓取原图封面（手动刮削最终写入用）。
+
+    搜索结果里的 `_cover_data` 只是 500px 缩略图，仅供预览；这里按
+    `max_side` 取原图（0 = 音源最高档），必要时再压到目标边长。
+    """
+    row = get_track_by_id(track_id)
+    if not row:
+        abort(404)
+    data = request.get_json(silent=True) or {}
+    source = str(data.get("source") or "")
+    source_id = str(data.get("id") or "")
+    if source not in ("apple", "cloud", "qq", "kugou") or not source_id:
+        return jsonify({"ok": False, "error": "缺少音源或候选 id"}), 400
+    try:
+        max_side = int(data.get("max_side") or 0)
+    except (TypeError, ValueError):
+        max_side = 0
+    max_side = max(0, min(max_side, 4000))
+
+    from services.cover_service import (
+        fetch_high_res_cover,
+        inspect_image,
+        optimize_cover,
+    )
+
+    result = fetch_high_res_cover(source, source_id, min_side=0)
+    if not result or not result.get("data"):
+        return jsonify({"ok": False, "error": "该音源没有可用的高清封面"}), 404
+
+    raw = result["data"]
+    mime = result.get("mime") or "image/jpeg"
+    info = inspect_image(raw)
+    longest = max(info.get("width") or 0, info.get("height") or 0)
+    # 超过挡位、不是 JPEG、或接近接口 5MB 上限时统一重编码为 JPEG。
+    if (max_side and longest > max_side) or mime != "image/jpeg" or len(raw) > 4_500_000:
+        raw, mime = optimize_cover(raw, max_side or 3000, quality=92)
+        info = inspect_image(raw)
+        longest = max(info.get("width") or 0, info.get("height") or 0)
+
+    return jsonify(
+        {
+            "ok": True,
+            "data": base64.b64encode(raw).decode(),
+            "mime": mime,
+            "width": info.get("width") or longest,
+            "height": info.get("height") or longest,
+            "side": longest,
+            "bytes": len(raw),
+        }
+    )
+
+
 ALLOWED_UPLOAD_EXTS = {"flac", "mp3", "m4a"}
 MAX_UPLOAD_FILE_SIZE = 500 * 1024 * 1024  # 单个上传文件上限 500MB
 

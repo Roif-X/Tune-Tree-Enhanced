@@ -263,6 +263,7 @@ class NeteaseApi:
         duration = (song_json.get("duration") or 0) // 1000
 
         pic_buffer = None
+        pic_side = 0
         pic_url = album.get("picUrl")
         if pic_url:
             try:
@@ -271,6 +272,9 @@ class NeteaseApi:
                 with Image.open(io.BytesIO(pic_response.content)) as img:
                     if img.mode != 'RGB':
                         img = img.convert('RGB')
+                    # 记录音源原图边长，供手动刮削标注「最高分辨率」；
+                    # picBuffer 仍是 500px 缩略图，只用于界面预览。
+                    pic_side = max(img.size)
                     img.thumbnail((500, 500))
                     pic_buffer = io.BytesIO()
                     img.save(pic_buffer, format='JPEG', quality=85)
@@ -296,6 +300,7 @@ class NeteaseApi:
             "trackNumber": (song_json.get("no"), album.get("size")),
             "duration": f'{duration // 60}:{duration % 60 // 10}{duration % 60}',
             "picBuffer": pic_buffer,
+            "picSide": pic_side,
             "lyric": lyric
         }
 

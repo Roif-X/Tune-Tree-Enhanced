@@ -417,6 +417,14 @@ class MetadataScraper:
         result = self._song_info_to_dict(song_info, "apple")
         result["_id"] = item.get("idOrMd5") or ""
         result["_artwork"] = item.get("_artwork") or ""
+        if item.get("_artwork"):
+            # Apple 搜索只给封面地址，不带字节流；缩略图直接用 300px 地址，
+            # 真正写入时由 cover_service 按原图档位重新下载。
+            from services.apple_music_api import AppleMusicApi
+
+            result["_has_cover"] = True
+            result["_cover_url"] = AppleMusicApi.artwork_url(item["_artwork"], 300) or ""
+            result["_cover_max_side"] = 3000
         return result
 
     def _apple_is_confident(self, result: Dict, keywords: Dict) -> bool:
@@ -572,6 +580,15 @@ class MetadataScraper:
             result["_cover_data"] = base64.b64encode(
                 song_info.get("picBuffer").getvalue()
             ).decode()
+
+        # 缩略图只有 500px，这里记录该音源能取到的最高分辨率，供手动刮削标注；
+        # 写入时再由 cover_service 重新下载原图，而不是直接写缩略图。
+        caps = {"cloud": 2000, "qq": 1500, "kugou": 3000}
+        side = int(song_info.get("picSide") or 0)
+        cap = caps.get(source, 0)
+        if side and cap:
+            side = min(side, cap)
+        result["_cover_max_side"] = side or cap or 500
 
         return result
 

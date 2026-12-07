@@ -224,8 +224,24 @@ def fetch_high_res_cover(source: str, source_id: str,
                 }
         return None
 
+    if source == "kugou":
+        # 酷狗没有尺寸参数接口，原图 = album_img 去掉 /{size}/ 段
+        from services.kugou_api import KugouApi
+
+        data = KugouApi.fetch_cover_original(source_id)
+        info = inspect_image(data or b"")
+        if info.get("width"):
+            return {
+                "data": data,
+                "mime": "image/png" if info.get("format") == "png" else "image/jpeg",
+                "width": info["width"],
+                "height": info["height"],
+                "source": "kugou",
+                "url": "",
+            }
+        return None
+
     if source == "apple":
-        # Apple 只接受固定尺寸段；首选档位缺失时按档位向下顺延，实际返回由资源本身决定
         candidates = _size_plan(_APPLE_SIZES, min_side)
         for size in candidates:
             url = _apple_cover_url(source_id, size)
