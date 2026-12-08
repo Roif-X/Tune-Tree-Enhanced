@@ -37,6 +37,7 @@ from repository.album_repository import ensure_album
 from repository.album_repository import get_album_stats as repo_get_album_stats
 from repository.artist_repository import (
     ensure_artist,
+    get_album_track_counts_by_artist_ids,
     get_artist_by_id,
     get_skipped_cover_artists,
     record_artist_cover_failure,
@@ -383,7 +384,11 @@ def _check_scan_timeout() -> bool:
 def require_auth(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
-        token = request.headers.get("X-Token") or request.args.get("token")
+        # ?token= 仅对 GET 开放：前端 <img>/<audio> 标签无法设置 X-Token 头，
+        # 必须靠查询传参加载封面/音频。但写操作（POST/PUT/DELETE）若走 URL 查询，
+        # token 会落入访问日志、浏览器历史、反向代理日志，故一律只认请求头。
+        query_token = request.args.get("token") if request.method == "GET" else None
+        token = request.headers.get("X-Token") or query_token
         if not _token_matches(token):
             return jsonify({"error": "unauthorized"}), 401
         return f(*args, **kwargs)
@@ -1592,19 +1597,43 @@ def api_artists_apply_avatar(artist_id: int):
     try:
         import requests as _req
 
-        if "y.gtimg.cn" in pic_url:
-            resp = _req.get(pic_url, headers=QQMusicApi._HEADERS, timeout=15)
-        else:
-            from services.netease_api import APIConstants
+        # SSRF 防护续：requests 默认 allow_redirects=True，若白名单 CDN 域名下的 URL
+        # 跳转到内网/任意域名，二次请求就绕过了上面的校验。这里改为手动跟随重定向，
+        # 每一跳都重新做白名单 + DNS + 私有地址校验。
+        from urllib.parse import urljoin as _urljoin
 
-            resp = _req.get(
-                pic_url,
-                headers={
+        current_url = pic_url
+        max_redirects = 5
+        resp = None
+        for _ in range(max_redirects + 1):
+            if not _is_allowed_avatar_url(current_url):
+                return jsonify({"error": "重定向目标不在允许列表内"}), 400
+
+            # 用解析后的 hostname 判断来源，避免 "evil.com/?x=y.gtimg.cn" 绕过字符串匹配
+            host = (_up.urlparse(current_url).hostname or "").lower()
+            if host == "y.gtimg.cn" or host.endswith(".y.gtimg.cn"):
+                headers = QQMusicApi._HEADERS
+            else:
+                from services.netease_api import APIConstants
+
+                headers = {
                     "User-Agent": APIConstants.USER_AGENT,
                     "Referer": APIConstants.REFERER,
-                },
-                timeout=15,
+                }
+
+            resp = _req.get(
+                current_url, headers=headers, timeout=15, allow_redirects=False
             )
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("Location")
+                if not location:
+                    return jsonify({"error": "重定向缺少 Location"}), 502
+                current_url = _urljoin(current_url, location)
+                continue
+            break
+        else:
+            return jsonify({"error": "重定向次数过多"}), 502
+
         resp.raise_for_status()
         image_data = resp.content
     except Exception as e:
@@ -2468,30 +2497,31 @@ def api_similar_artists():
     library_id = get_current_library_id()
     _load_similarity_thresholds()
     groups = find_similar_artists(library_id=library_id)
-    from repository.album_repository import get_albums_by_artist_id
-    from repository.track_repository import get_tracks_by_artist_id
+
+    # 批量取回所有涉及艺术家的专辑/曲目数：原来每组 4 次单条查询（N+1），
+    # 现在无论多少组都只做 2 次 GROUP BY 查询；同时统一 library_id 口径。
+    artist_ids = list(
+        {g["artist_a"]["id"] for g in groups} | {g["artist_b"]["id"] for g in groups}
+    )
+    counts = get_album_track_counts_by_artist_ids(artist_ids, library_id=library_id)
 
     result = []
-    seen_pairs = set()
     for g in groups:
         aid = g["artist_a"]["id"]
         bid = g["artist_b"]["id"]
-        seen_pairs.add((aid, bid))
-        a_albums = get_albums_by_artist_id(aid)
-        b_albums = get_albums_by_artist_id(bid)
-        a_tracks = get_tracks_by_artist_id(aid)
-        b_tracks = get_tracks_by_artist_id(bid)
+        a_albums, a_tracks = counts.get(aid, (0, 0))
+        b_albums, b_tracks = counts.get(bid, (0, 0))
         result.append(
             {
                 "artist_a": {
                     **g["artist_a"],
-                    "album_count": len(a_albums),
-                    "track_count": len(a_tracks),
+                    "album_count": a_albums,
+                    "track_count": a_tracks,
                 },
                 "artist_b": {
                     **g["artist_b"],
-                    "album_count": len(b_albums),
-                    "track_count": len(b_tracks),
+                    "album_count": b_albums,
+                    "track_count": b_tracks,
                 },
                 "similarity": g["similarity"],
                 # None | "confirmed"：前端据此给「已确认同一人」打标

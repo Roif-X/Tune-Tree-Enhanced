@@ -238,8 +238,11 @@ def init_db():
     ]:
         try:
             db.execute(alter_sql)
-        except sqlite3.OperationalError:
-            pass
+        except sqlite3.OperationalError as exc:
+            # 只忽略「列已存在」这一预期情况（旧库升级时正常）。
+            # 磁盘满、表被锁定、SQL 语法错等真实故障必须暴露，否则会掩盖迁移失败。
+            if "duplicate column name" not in str(exc).lower():
+                raise
 
     # 必须先清理 artists 的历史唯一约束，再重建索引（见函数说明）
     _migrate_artists_drop_legacy_unique(db)
@@ -267,8 +270,10 @@ def init_db():
     ]:
         try:
             db.execute(idx_sql)
-        except sqlite3.OperationalError:
-            pass
+        except sqlite3.OperationalError as exc:
+            # 索引已存在属预期；其它 OperationalError 必须暴露（见上方 ALTER 说明）
+            if "already exists" not in str(exc).lower():
+                raise
 
     _migrate_music_libraries(db)
     _migrate_library_id_to_tracks_albums(db)

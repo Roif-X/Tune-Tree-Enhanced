@@ -115,11 +115,16 @@ app.teardown_appcontext(close_db)
 
 if __name__ == "__main__":
     init_db()
-    
+
     # 设置Flask应用实例供定时任务使用
     set_app(app)
-    
-    # 初始化定时任务调度器（需要应用上下文）
+
+    # 初始化运行时（需要应用上下文）。
+    # 这里必须与 wsgi.py 的 bootstrap() 保持一致的启动步骤，否则 Docker（supervisord
+    # 跑本文件）与 gunicorn/wsgi 两种部署的行为会分叉——此前就漏了三项：
+    #   - reset_stale_scan_status：异常退出后「扫描中」状态复位
+    #   - mark_stale_jobs：残留后台任务标记中断
+    #   - start_watcher：「刮削中心 → 监视目录」自动功能
     with app.app_context():
         # 首次启动自动登记默认音乐库（Docker 下即 /app/music）
         try:
@@ -128,8 +133,35 @@ if __name__ == "__main__":
                 logger.info("已自动登记默认音乐库")
         except Exception:  # noqa: BLE001
             logger.warning("自动登记默认音乐库失败", exc_info=True)
+
+        # 上次进程在扫描途中退出会留下 running 状态，不清理则重启后界面永远「扫描中」
+        from repository.track_repository import reset_stale_scan_status
+
+        reset_stale_scan_status()
+
         update_scheduler()
-    
+
+        # 上次进程残留的后台任务记录标记为中断
+        try:
+            from services.job_service import mark_stale_jobs
+
+            mark_stale_jobs()
+        except Exception:  # noqa: BLE001
+            logger.warning("清理残留任务记录失败", exc_info=True)
+
+        # 自动监视（刮削中心的「监视目录」）；与 wsgi.py 一致允许环境变量关闭。
+        # 内联判断而不 import wsgi：wsgi 模块级会执行 bootstrap(app)，
+        # import 它会导致调度器/监视器被重复初始化。
+        if os.environ.get("TUNE_TREE_DISABLE_SCHEDULER", "").strip().lower() not in {
+            "1", "true", "yes", "on"
+        }:
+            try:
+                from services.watch_service import start_watcher
+
+                start_watcher(app)
+            except Exception:  # noqa: BLE001
+                logger.warning("自动监视服务启动失败", exc_info=True)
+
     # 默认关闭 debug（Werkzeug 调试器允许任意代码执行，切勿在生产开放）
     app.run(
         debug=os.environ.get("FLASK_DEBUG", "").lower() == "1",

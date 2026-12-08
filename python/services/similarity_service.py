@@ -125,12 +125,14 @@ def _is_likely_variant(
 ) -> bool:
     if not _get_opencc():
         return False
-    a_s = simplified_map.get(a_name) if simplified_map else _cc_t2s.convert(a_name)
-    b_s = simplified_map.get(b_name) if simplified_map else _cc_t2s.convert(b_name)
+    # 映射缺键时必须回退到实时转换，绝不能让两个 None 相等被误判为「简繁等价」
+    # （原实现 map 非空但键缺失时 .get() 双双返回 None → None == None → 相似度 0.95）
+    a_s = (simplified_map.get(a_name) if simplified_map else None) or _cc_t2s.convert(a_name)
+    b_s = (simplified_map.get(b_name) if simplified_map else None) or _cc_t2s.convert(b_name)
     if a_s == b_s:
         return True
-    a_t = traditional_map.get(a_name) if traditional_map else _cc_s2t.convert(a_name)
-    b_t = traditional_map.get(b_name) if traditional_map else _cc_s2t.convert(b_name)
+    a_t = (traditional_map.get(a_name) if traditional_map else None) or _cc_s2t.convert(a_name)
+    b_t = (traditional_map.get(b_name) if traditional_map else None) or _cc_s2t.convert(b_name)
     if a_t == b_t:
         return True
     return False
@@ -143,6 +145,8 @@ def compute_similarity(
     name_b_norm: str = "",
     simplified_map: dict | None = None,
     traditional_map: dict | None = None,
+    base_a: str | None = None,
+    base_b: str | None = None,
 ) -> float:
     """计算两个艺术家名称的综合相似度
 
@@ -153,21 +157,24 @@ def compute_similarity(
     4. 字符集重叠度 + 编辑相似度 → 综合评分
 
     自适应阈值：短名称要求更高相似度，长名称允许更多差异
+
+    ``base_a``/``base_b`` 是可选预计算参数：批量场景（find_similar_artists）
+    预先算好每个名字的 base form 传入，避免每对比较重复做 4 次 NFKC 规范化。
+    不传时行为与原来完全一致。
     """
     if not name_a or not name_b:
         return 0.0
 
-    base_a = _to_base_form(name_a)
-    base_b = _to_base_form(name_b)
+    if base_a is None:
+        base_a = _to_base_form(name_a)
+    if base_b is None:
+        base_b = _to_base_form(name_b)
 
     if base_a == base_b:
         return 1.0
 
     if _is_likely_variant(name_a, name_b, simplified_map, traditional_map):
         return 0.95
-
-    norm_a = name_a_norm or unicodedata.normalize("NFKC", name_a)
-    norm_b = name_b_norm or unicodedata.normalize("NFKC", name_b)
 
     containment = _substring_containment(base_a, base_b)
     char_sim = _char_set_similarity(base_a, base_b)
@@ -181,7 +188,12 @@ def compute_similarity(
     return round(min(score, 0.99), 4)
 
 
-def _adaptive_threshold(name_a: str, name_b: str) -> float:
+def _adaptive_threshold(
+    name_a: str,
+    name_b: str,
+    len_a: int | None = None,
+    len_b: int | None = None,
+) -> float:
     """自适应阈值：名称越短要求越高，名称越长允许更多差异
 
     - 1-2字符: SIMILARITY_THRESHOLDS["short"] (默认 0.95，几乎完全匹配)
@@ -190,8 +202,13 @@ def _adaptive_threshold(name_a: str, name_b: str) -> float:
     - 6+字符: SIMILARITY_THRESHOLDS["long"] (默认 0.75)
 
     阈值来自模块级配置（见 update_thresholds），每次调用都现读，改配置立即生效。
+    ``len_a``/``len_b`` 为可选预计算的 base form 长度，不传时现算。
     """
-    min_len = min(len(_to_base_form(name_a)), len(_to_base_form(name_b)))
+    if len_a is None:
+        len_a = len(_to_base_form(name_a))
+    if len_b is None:
+        len_b = len(_to_base_form(name_b))
+    min_len = min(len_a, len_b)
     if min_len <= 2:
         return SIMILARITY_THRESHOLDS["short"]
     elif min_len == 3:
@@ -221,7 +238,7 @@ def find_similar_artists(max_groups=10, library_id=None):
     不要改成逐对查库。
     """
     artists = get_all_artist_names(library_id=library_id)
-    # 一次性把反馈读进内存：下面的双重循环是 O(n²)，逐对查库会直接拖垮接口
+    # 一次性把反馈读进内存：下面的比对循环里只在内存 dict 查，逐对查库会拖垮接口
     feedback = similarity_repository.get_feedback_map()
     groups = []
     seen = set()
@@ -234,72 +251,118 @@ def find_similar_artists(max_groups=10, library_id=None):
             simplified_map[n] = _cc_t2s.convert(n)
             traditional_map[n] = _cc_s2t.convert(n)
 
-    for i in range(len(artists)):
-        aid = artists[i]["id"]
-        if aid in seen:
+    # --- 预计算：每对比较原本要重复做 4 次 NFKC 规范化，这里每名只做 1 次 ---
+    names = [a["name"] for a in artists]
+    bases = [_to_base_form(n) for n in names]
+    base_lens = [len(b) for b in bases]
+
+    # --- 候选筛选：倒排索引代替全量两两比较 ---
+    # 关键洞察：compute_similarity 里三条命中路径里，只有「简繁等价」不依赖字符重叠，
+    # 其余（base 相等、子串包含、字符集/编辑相似度）都要求 base form 有公共字符。
+    # 因此按「base form 的每个字符」建倒排索引，只比对共享字符的组合即可，
+    # 这在数学上不会漏掉任何原本能命中的对；简繁等价则用转换后的形式作为额外 key。
+    # 空 base 名字（纯标点）单独处理——它们之间是 base 相等（"" == ""），必命中。
+    from collections import defaultdict
+
+    inverted: dict[str, list[int]] = defaultdict(list)
+    empty_base_indices: list[int] = []
+    for idx, b in enumerate(bases):
+        if not b:
+            empty_base_indices.append(idx)
             continue
-        for j in range(i + 1, len(artists)):
-            bid = artists[j]["id"]
-            if bid in seen:
-                continue
-            name_a = artists[i]["name"]
-            name_b = artists[j]["name"]
-            norm_a = artists[i].get("name_normalized") or name_a
-            norm_b = artists[j].get("name_normalized") or name_b
-            if not name_a or not name_b:
-                continue
+        for ch in set(b):
+            inverted[ch].append(idx)
+        if simplified_map:
+            n = names[idx]
+            for ch in set(_to_base_form(simplified_map.get(n, n))):
+                inverted[ch].append(idx)
+            for ch in set(_to_base_form(traditional_map.get(n, n))):
+                inverted[ch].append(idx)
 
-            pair = (aid, bid) if aid < bid else (bid, aid)
-            verdict = feedback.get(pair)
+    # confirmed 对必须无条件产出，与名称是否相似无关 → 单独收集，确保进入候选
+    confirmed_pairs: dict[int, set[int]] = defaultdict(set)
+    for (x, y), verdict in feedback.items():
+        if verdict == "confirmed":
+            confirmed_pairs[x].add(y)
+            confirmed_pairs[y].add(x)
 
-            if verdict == "dismissed":
-                # 用户说「这两个不是同一人」：放过这一对，但不写 seen——
-                # A 仍可能与 C 相似、B 也可能与 D 相似，不该被这一条反馈连坐。
-                continue
+    id_to_index = {a["id"]: i for i, a in enumerate(artists)}
 
-            if verdict == "confirmed":
-                # 用户说「是同一人」：直接产出，不再看名称像不像。
-                groups.append(
-                    {
-                        "artist_a": {
-                            "id": artists[i]["id"],
-                            "name": artists[i]["name"],
-                        },
-                        "artist_b": {
-                            "id": artists[j]["id"],
-                            "name": artists[j]["name"],
-                        },
-                        "similarity": 1.0,
-                        "feedback": "confirmed",
-                    }
-                )
-                seen.add(aid)
-                seen.add(bid)
-                break
+    # 生成候选 j>i 的比对对：共享字符 ∪ confirmed 对 ∪ 空 base 组
+    candidate_pairs: set[tuple[int, int]] = set()
+    for ch, indices in inverted.items():
+        # 同一艺术家会因 base/simplified/traditional 三种形式被重复加入同一字符桶，
+        # 必须先去重再配对，否则重复项之间会生成 (i, i) 自配对。
+        unique_indices = sorted(set(indices))
+        for pos, i in enumerate(unique_indices):
+            for j in unique_indices[pos + 1 :]:
+                candidate_pairs.add((i, j))
+    for i in empty_base_indices:
+        for j in empty_base_indices:
+            if i < j:
+                candidate_pairs.add((i, j))
+    for x, partners in confirmed_pairs.items():
+        ix = id_to_index.get(x)
+        if ix is None:
+            continue
+        for y in partners:
+            iy = id_to_index.get(y)
+            if iy is not None and ix != iy:
+                candidate_pairs.add((min(ix, iy), max(ix, iy)))
 
-            sim = compute_similarity(
-                name_a, name_b, norm_a, norm_b, simplified_map, traditional_map
+    for i, j in sorted(candidate_pairs):
+        aid = artists[i]["id"]
+        bid = artists[j]["id"]
+        if aid in seen or bid in seen:
+            continue
+        name_a = names[i]
+        name_b = names[j]
+        if not name_a or not name_b:
+            continue
+
+        pair = (aid, bid) if aid < bid else (bid, aid)
+        verdict = feedback.get(pair)
+
+        if verdict == "dismissed":
+            # 用户说「这两个不是同一人」：放过这一对，但不写 seen——
+            # A 仍可能与 C 相似、B 也可能与 D 相似，不该被这一条反馈连坐。
+            continue
+
+        if verdict == "confirmed":
+            # 用户说「是同一人」：直接产出，不再看名称像不像。
+            groups.append(
+                {
+                    "artist_a": {"id": aid, "name": name_a},
+                    "artist_b": {"id": bid, "name": name_b},
+                    "similarity": 1.0,
+                    "feedback": "confirmed",
+                }
             )
-            threshold = _adaptive_threshold(name_a, name_b)
+            seen.add(aid)
+            seen.add(bid)
+            continue
 
-            if sim >= threshold:
-                groups.append(
-                    {
-                        "artist_a": {
-                            "id": artists[i]["id"],
-                            "name": artists[i]["name"],
-                        },
-                        "artist_b": {
-                            "id": artists[j]["id"],
-                            "name": artists[j]["name"],
-                        },
-                        "similarity": sim,
-                        "feedback": None,
-                    }
-                )
-                seen.add(aid)
-                seen.add(bid)
-                break
+        sim = compute_similarity(
+            name_a,
+            name_b,
+            simplified_map=simplified_map,
+            traditional_map=traditional_map,
+            base_a=bases[i],
+            base_b=bases[j],
+        )
+        threshold = _adaptive_threshold(name_a, name_b, base_lens[i], base_lens[j])
+
+        if sim >= threshold:
+            groups.append(
+                {
+                    "artist_a": {"id": aid, "name": name_a},
+                    "artist_b": {"id": bid, "name": name_b},
+                    "similarity": sim,
+                    "feedback": None,
+                }
+            )
+            seen.add(aid)
+            seen.add(bid)
 
     # 人工确认（confirmed）过的配对必须**始终可见**：
     # 上面的贪心 seen 可能把它们吃掉（例如 A 已与他人配对），那会让用户

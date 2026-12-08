@@ -353,3 +353,101 @@ def test_threshold_change_affects_detection(app_ctx, artists):
     groups = ss.find_similar_artists()
     assert _pairs(groups) == {(a, b)}
     assert groups[0]["feedback"] is None
+
+
+# --------------------------------------------------------------------------
+# 3. 简繁比较的边界条件回归
+# --------------------------------------------------------------------------
+
+
+def test_likely_variant_map_missing_keys_do_not_false_positive(monkeypatch):
+    """映射存在但键缺失时，绝不能把两个 None 判成简繁等价。
+
+    原实现 ``simplified_map.get(x)`` 在 map 非空但键缺失时返回 None，
+    两个 None 相等 → 相似度直接 0.95 → 无关艺术家被误判成同一人。
+    """
+
+    class _FakeCC:
+        def convert(self, text):
+            return "conv:" + text
+
+    monkeypatch.setattr(ss, "_opencc_available", True)
+    monkeypatch.setattr(ss, "_cc_t2s", _FakeCC())
+    monkeypatch.setattr(ss, "_cc_s2t", _FakeCC())
+
+    partial = {"已知名字": "x"}
+    # 两个键都不在映射中：必须 False（回退到实时转换后仍不相等）
+    assert ss._is_likely_variant("不存在A", "不存在B", partial, partial) is False
+    # 一个键命中、一个缺失：也必须 False
+    assert ss._is_likely_variant("已知名字", "不存在B", partial, partial) is False
+    # 两个键映射到同一简体名：仍应判为等价（正常语义没被破坏）
+    same = {"甲": "同", "乙": "同"}
+    assert ss._is_likely_variant("甲", "乙", same, same) is True
+
+
+def test_inverted_index_candidates_match_brute_force(monkeypatch):
+    """倒排索引候选筛选必须与全量两两比较产出完全一致的分组。
+
+    这是 P1 性能优化（用倒排索引代替 O(n²) 全量比较）的正确性红线：
+    筛选只应减少比较次数，绝不改变结果。用一批覆盖「子串包含、字符重叠、
+    空 base、简繁等价」的名字对比两种实现。
+    """
+    names = [
+        "Green Day", "Greenday", "GreenDay",  # 空格/大小写 → base 相等
+        "Linkin Park", "LinkinPark", "林肯公园",  # 中英混合
+        "ACDC", "AC/DC", "!!!", "***",  # 含纯标点 → 空 base
+        "周杰伦", "周杰倫", "Jay Chou",  # 简繁
+        "Taylor Swift", "TaylorSwift", "Swift Taylor",
+        "Coldplay", "Cold Play", "酷玩乐队",
+    ]
+
+    class _FakeCC:
+        # 简易「繁→简」：仅覆盖测试里的繁体字，其余原样返回
+        _MAP = str.maketrans({"倫": "伦", "園": "园"})
+
+        def convert(self, text):
+            return text.translate(self._MAP)
+
+    monkeypatch.setattr(ss, "_opencc_available", True)
+    monkeypatch.setattr(ss, "_cc_t2s", _FakeCC())
+    monkeypatch.setattr(ss, "_cc_s2t", _FakeCC())
+
+    artists = [
+        {"id": i + 1, "name": n, "name_normalized": None}
+        for i, n in enumerate(names)
+    ]
+    monkeypatch.setattr(ss, "get_all_artist_names", lambda **kw: artists)
+    monkeypatch.setattr(ss.similarity_repository, "get_feedback_map", lambda: {})
+
+    optimized = ss.find_similar_artists()
+
+    # 参考实现：暴力遍历所有对，用完全相同的相似度/阈值判定与 seen 贪心逻辑
+    simplified_map = {n: ss._cc_t2s.convert(n) for n in names}
+    traditional_map = {n: ss._cc_s2t.convert(n) for n in names}
+    ref_groups = []
+    ref_seen = set()
+    for i in range(len(artists)):
+        aid = artists[i]["id"]
+        if aid in ref_seen:
+            continue
+        for j in range(i + 1, len(artists)):
+            bid = artists[j]["id"]
+            if bid in ref_seen:
+                continue
+            sim = ss.compute_similarity(
+                names[i], names[j],
+                simplified_map=simplified_map, traditional_map=traditional_map,
+            )
+            threshold = ss._adaptive_threshold(names[i], names[j])
+            if sim >= threshold:
+                ref_groups.append((min(aid, bid), max(aid, bid)))
+                ref_seen.add(aid)
+                ref_seen.add(bid)
+                break
+
+    optimized_pairs = {
+        (min(g["artist_a"]["id"], g["artist_b"]["id"]),
+         max(g["artist_a"]["id"], g["artist_b"]["id"]))
+        for g in optimized
+    }
+    assert optimized_pairs == set(ref_groups)

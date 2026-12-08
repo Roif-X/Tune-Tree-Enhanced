@@ -80,7 +80,10 @@ def require_auth(handler):
 
     @wraps(handler)
     def wrapper(*args, **kwargs):
-        token = request.headers.get("X-Token") or request.args.get("token")
+        # ?token= 仅对 GET 开放：<img>/<audio> 等标签无法设置 X-Token 头，
+        # 写操作走 URL 查询会把密钥写进访问日志/浏览器历史，故只认请求头。
+        query_token = request.args.get("token") if request.method == "GET" else None
+        token = request.headers.get("X-Token") or query_token
         if not _token_matches(token):
             return jsonify({"error": "unauthorized", "message": "访问密钥无效"}), 401
         return handler(*args, **kwargs)

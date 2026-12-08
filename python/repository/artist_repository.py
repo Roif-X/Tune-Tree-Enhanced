@@ -143,6 +143,47 @@ def delete_artist(artist_id: int):
     db.commit()
 
 
+def get_album_track_counts_by_artist_ids(
+    artist_ids: list[int], library_id: int | None = None
+) -> dict[int, tuple[int, int]]:
+    """批量取回每个艺术家的 (专辑数, 曲目数)，用于相似艺术家接口。
+
+    替代原先每组 4 次单条查询（get_albums_by_artist_id ×2 + get_tracks_by_artist_id ×2）
+    的 N+1 模式：无论多少组，这里只做 2 次 GROUP BY 查询。
+
+    library_id 口径与 find_similar_artists 保持一致（B2）；传 None 时不限定库。
+    """
+    if not artist_ids:
+        return {}
+    db = get_db()
+    placeholders = ",".join("?" for _ in artist_ids)
+    lib_filter = "AND library_id=?" if library_id is not None else ""
+    lib_params = [library_id] if library_id is not None else []
+
+    album_rows = db.execute(
+        f"""
+        SELECT artist_id, COUNT(*) AS n FROM albums
+        WHERE artist_id IN ({placeholders}) {lib_filter}
+        GROUP BY artist_id
+        """,
+        list(artist_ids) + lib_params,
+    ).fetchall()
+    track_rows = db.execute(
+        f"""
+        SELECT artist_id, COUNT(*) AS n FROM tracks
+        WHERE artist_id IN ({placeholders}) {lib_filter}
+        GROUP BY artist_id
+        """,
+        list(artist_ids) + lib_params,
+    ).fetchall()
+
+    albums = {r["artist_id"]: r["n"] for r in album_rows}
+    tracks = {r["artist_id"]: r["n"] for r in track_rows}
+    return {
+        aid: (albums.get(aid, 0), tracks.get(aid, 0)) for aid in set(artist_ids)
+    }
+
+
 def count_total_artists(library_id: int | None = None):
     db = get_db()
     if library_id is not None:

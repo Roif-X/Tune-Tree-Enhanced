@@ -192,6 +192,10 @@ def test_apply_scrape_missing_album_dir_still_succeeds(
 # ===========================================================================
 
 
+@pytest.mark.skipif(
+    not os.path.exists("/proc/self/fd"),
+    reason="依赖 Linux /proc/self/fd 统计文件描述符，非 Linux 平台跳过",
+)
 def test_zip_stream_early_close_keeps_source_fd(tmp_path):
     """缺陷候选：生成器被提前 close（客户端中断）时是否泄漏源文件句柄。
 
@@ -464,6 +468,10 @@ def test_scan_root_missing_is_incomplete_and_keeps_rows(app_ctx, tmp_path):
     assert left == 1, "遍历不可用却删除了记录（数据被清空）"
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid"),
+    reason="依赖 Unix chmod(0)+geteuid 权限语义，非 POSIX 平台跳过",
+)
 def test_partial_permission_failure_still_reports_incomplete(
     app_ctx, tmp_path, mp3_data
 ):
