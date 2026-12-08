@@ -1060,6 +1060,17 @@ def build_plan(scope: dict, actions: dict, settings: dict,
     cover_album_ids = {c["album_id"] for c in cover_targets} if write_embed else set()
     # 真正会写内嵌封面的曲目，只来自封面目标的专辑，不能把只改标签的曲目算进来
     cover_embed_count = sum(1 for t in tracks if t["album_id"] in cover_album_ids)
+    # 未归属专辑的曲目没有专辑封面目标，即使选了内嵌模式也刷不到；
+    # 单独计数，让预览如实说明，而不是让用户以为封面已被处理。
+    cover_albumless_tracks = 0
+    if cover_loop and write_embed:
+        only_missing = bool(actions.get("cover_missing")) and not any(
+            actions.get(k) for k in ("cover_upgrade", "cover_compress", "cover_force")
+        )
+        cover_albumless_tracks = sum(
+            1 for t in tracks
+            if not t["album_id"] and (not only_missing or not t["has_cover"])
+        )
     target_ids = set(track_targets)
     affected = {
         t["id"]: t
@@ -1119,6 +1130,8 @@ def build_plan(scope: dict, actions: dict, settings: dict,
         # 封面写入拆成两处：目录 cover.jpg 张数 / 需要重写内嵌的曲目数
         "cover_folder_writes": len(cover_targets) if write_folder else 0,
         "cover_embed_tracks": cover_embed_count,
+        # 选了内嵌封面、但曲目还没归属专辑，本次刷不到封面的曲目数
+        "cover_albumless_tracks": cover_albumless_tracks,
         # 只做标签/歌词/删除的曲目数，便于预览把「单曲」和「目录封面」分开列
         "tag_tracks": tag_tracks,
         "saved_bytes_estimate": saved_estimate,

@@ -81,6 +81,28 @@ def test_folder_mode_tag_tracks_not_counted_as_embed_cover(library, make_track):
     assert plan["tag_tracks"] >= 1
 
 
+def test_embed_mode_reports_albumless_tracks(library, make_track):
+    """内嵌模式下未归属专辑的曲目没有封面目标，预览要单独说明，不能算成已处理。"""
+    track = make_track(name="01. 无标签.mp3", album="临时", artist="临时")
+    from models.db import get_db
+
+    get_db().execute(
+        "UPDATE tracks SET album_id=NULL, artist_id=NULL, album=NULL, artist=NULL WHERE id=?",
+        (track["id"],),
+    )
+    get_db().commit()
+
+    settings = get_studio_settings()
+    settings.setdefault("cover", {})["cover_mode"] = "embed"
+    plan = wash_service.build_plan(
+        {"mode": "all"}, {"cover_missing": True, "tags": True}, settings, library["id"]
+    )
+
+    assert plan["cover_mode"] == "embed"
+    assert plan["cover_embed_tracks"] == 0
+    assert plan["cover_albumless_tracks"] == 1
+
+
 def test_plan_items_are_counted_not_html_length(library, make_track):
     """「查看全部 N 项」必须按条目数判断，且清单要同时含封面与标签/歌词目标。"""
     total = 60

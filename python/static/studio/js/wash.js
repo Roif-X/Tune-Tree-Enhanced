@@ -601,6 +601,11 @@
       return;
     }
     const items = preview.plan_items || [];
+    // 预览与实际写入必须同一口径：内嵌模式不展示 cover.jpg，目录模式不展示内嵌。
+    const coverMode = preview.cover_mode || (draft && draft.cover.cover_mode) || "embed";
+    const showFolderLine = coverMode !== "embed";
+    const showEmbedLine = coverMode !== "folder";
+    const albumless = Number(preview.cover_albumless_tracks || 0);
     const samples = (preview.plan_samples || [])
       .map(
         (s) => `<div class="row"><span class="tag ${actionTagClass(s.action)}">${esc(actionLabel(s))}</span>
@@ -615,17 +620,20 @@
       ${preview.cover_blocked
         ? `<div class="cover-mode-alert" style="margin-bottom:10px">目录封面模式：${esc(preview.cover_blocked.reason)}。本次不拉取、也不写入封面，只处理封面以外的元数据。</div>`
         : ""}
+      ${albumless
+        ? `<div class="cover-mode-alert" style="margin-bottom:10px">有 ${fmtNum(albumless)} 首曲目尚未归属专辑，封面按专辑刷洗，本次不会为它们写封面。可先补全标签并重新扫描，再刷一次封面。</div>`
+        : ""}
       <div class="preview-scope">
-        <div class="preview-line">
+        ${showFolderLine ? `<div class="preview-line">
           <span>目录 cover.jpg</span>
           <b>${fmtNum(preview.cover_folder_writes || 0)} 张专辑</b>
           <em>只写图片，不动音频</em>
-        </div>
-        <div class="preview-line">
+        </div>` : ""}
+        ${showEmbedLine ? `<div class="preview-line">
           <span>内嵌封面</span>
           <b>${fmtNum(preview.cover_embed_tracks || 0)} 首单曲</b>
           <em>会重写音频文件</em>
-        </div>
+        </div>` : ""}
         <div class="preview-line">
           <span>标签 / 歌词</span>
           <b>${fmtNum(preview.tag_tracks || 0)} 首单曲</b>
@@ -984,16 +992,52 @@
       : "";
     const folderWrites = Number(preview.cover_folder_writes || 0);
     const embedTracks = Number(preview.cover_embed_tracks || 0);
+    const mode = preview.cover_mode || (draft && draft.cover.cover_mode) || "embed";
+    const acts = effectiveActions();
+    const coverRequested = ["cover_missing", "cover_upgrade", "cover_compress",
+      "cover_force", "cover_remove"].some((key) => acts[key]);
+    const audioTouched = !!(acts.tags || acts.lyrics || acts.lyrics_remove || acts.strip_tags);
+    const albumless = Number(preview.cover_albumless_tracks || 0);
     const coverBits = [];
     if (folderWrites) coverBits.push(`写入/替换 ${fmtNum(folderWrites)} 张专辑的 cover.jpg`);
     if (embedTracks) coverBits.push(`重写 ${fmtNum(embedTracks)} 首曲目的内嵌封面`);
     const trackLine =
       Number(preview.affected_tracks) > 0
         ? `受影响 ${fmtNum(preview.affected_tracks)} 首单曲（${fmtNum(preview.affected_albums)} 张专辑），其中 ${fmtNum(preview.affected_tagged)} 首已含完整标签。`
-        : "本次不会改写任何曲目，只处理专辑封面图片。";
-    const writeLine = embedTracks
-      ? "刷洗会直接改写音频文件，请确认已了解影响。"
-      : "只写入专辑目录下的 cover.jpg，音频文件与内嵌标签不会被改动。";
+        : "本次没有需要改写的曲目。";
+    // 说明必须跟当前封面模式一致：内嵌模式绝不提 cover.jpg，目录模式也不说会写内嵌。
+    let writeLine = "本次不改动封面。";
+    if (coverRequested) {
+      if (acts.cover_remove) {
+        if (mode === "embed") {
+          writeLine = "只删除音频文件的内嵌封面，不会改动目录里的封面图片。";
+        } else if (mode === "folder") {
+          writeLine = "只删除专辑目录下的 cover.jpg，不会改动音频文件的内嵌封面。";
+        } else {
+          writeLine = "会同时删除专辑目录 cover.jpg 与音频文件的内嵌封面。";
+        }
+        if (audioTouched) writeLine += " 标签 / 歌词仍会改写音频文件。";
+      } else if (mode === "embed") {
+        if (embedTracks) {
+          writeLine = `封面只写入音频文件的内嵌标签（${fmtNum(embedTracks)} 首），不会改动目录里的封面图片。`;
+        } else {
+          writeLine = "本次没有可写入的内嵌封面，音频文件的封面保持不变。";
+          if (albumless) {
+            writeLine += ` 有 ${fmtNum(albumless)} 首尚未归属专辑，需先补全标签并重新扫描后再刷封面。`;
+          }
+        }
+        if (audioTouched) writeLine += " 标签 / 歌词仍会改写音频文件。";
+      } else if (mode === "folder") {
+        writeLine = folderWrites
+          ? `封面只写入专辑目录下的 cover.jpg（${fmtNum(folderWrites)} 张），不会写入或改动音频的内嵌封面。`
+          : "本次没有可写入的目录封面，不会写入或改动音频的内嵌封面。";
+        if (audioTouched) writeLine += " 标签 / 歌词仍会改写音频文件。";
+      } else {
+        writeLine = "封面会同时写入专辑目录 cover.jpg 与音频内嵌封面，音频文件会被重写。";
+      }
+    } else if (audioTouched) {
+      writeLine = "只处理标签 / 歌词，封面不会改动。";
+    }
     const ok = await window.TT.confirm(
       dangers.length ? "确认执行破坏性操作" : "确认开始刷洗",
       `范围：${scopeLabel()}\n${trackLine}${coverBits.length ? `\n封面：${coverBits.join("，")}。` : ""}\n${writeLine}${dangerText}`,
