@@ -475,6 +475,34 @@ html[data-theme="light"] .btn.primary { color: #fff; }
 .filter-count { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .filters-title { font-size: 10.5px; letter-spacing: 0.12em; color: var(--text-3); padding: 0 12px 8px; }
 
+/* 真实目录浏览模式 */
+.dir-side { padding: 4px 12px; }
+.dir-side-label { font-size: 10.5px; letter-spacing: 0.08em; color: var(--text-3); margin-bottom: 6px; }
+.dir-side-path {
+  font-family: var(--mono); font-size: 11.5px; color: var(--text-2);
+  word-break: break-all; line-height: 1.5;
+  padding: 8px 10px; border-radius: 8px;
+  background: var(--panel); border: 1px solid var(--border-soft);
+}
+.dir-side-note { font-size: 11.5px; line-height: 1.7; color: var(--text-3); }
+.dir-side-stat {
+  margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-soft);
+  font-size: 12px; color: var(--accent);
+}
+.dir-breadcrumb { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: -4px 0 14px; }
+.dir-crumb {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 0; background: transparent; color: var(--text-2);
+  padding: 4px 7px; border-radius: 7px; cursor: pointer; font-size: 12.5px;
+}
+.dir-crumb:hover { background: var(--panel); color: var(--text); }
+.dir-crumb .ico { width: 14px; height: 14px; }
+.dir-crumb-sep { color: var(--text-3); }
+.dir-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.dir-name .ico { width: 16px; height: 16px; color: var(--text-3); flex: 0 0 auto; }
+.dir-row.is-dir .dir-name .ico { color: var(--blue); }
+.dir-generic { display: inline-block; width: 16px; text-align: center; color: var(--text-3); }
+
 .library-main { min-width: 0; }
 .toolbar-row { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
 .search-box {

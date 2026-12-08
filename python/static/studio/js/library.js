@@ -51,28 +51,86 @@
     return state.selectionTracks || (state.selectionTracks = new Set());
   }
 
+  /* ── 真实目录浏览模式 ──────────────────────────────────────────────
+   * 与「专辑 / 单曲」的元数据视图并列：直接读取当前音乐库所在磁盘的
+   * 真实文件夹结构。后端复用 /api/files（已有 commonpath 穿越防护），
+   * 前端只负责逐级导航与展示，不引入新的权限面。
+   */
+  const DIR_PAGE_SIZE = 200;
+  const DIR_MODES = ["albums", "tracks", "dirs"];
+  let dirData = { items: [], total: 0 };
+  let dirRootPath = "";
+
+  function dirState() {
+    const s = lib();
+    return s.dir || (s.dir = { path: "", sort: "name", search: "", offset: 0 });
+  }
+
+  // 路径可能含引号，插入 HTML 属性前需额外转义单引号
+  function attr(value) {
+    return esc(value).replace(/'/g, "&#39;");
+  }
+
+  function dirBreadcrumbHtml(rel) {
+    const parts = String(rel || "").split("/").filter(Boolean);
+    let acc = "";
+    let html = `<button class="dir-crumb" data-dir-crumb="">${icon("library")} 音乐库根目录</button>`;
+    parts.forEach((part) => {
+      acc = acc ? `${acc}/${part}` : part;
+      html += `<span class="dir-crumb-sep">/</span><button class="dir-crumb" data-dir-crumb="${attr(acc)}">${esc(part)}</button>`;
+    });
+    return html;
+  }
+
+  function dirToolbarHtml() {
+    const d = dirState();
+    return `
+      <button class="btn sm ghost" id="dir-up" title="返回上级目录">${icon("chevron")} 上级</button>
+      <label class="search-box">
+        ${icon("search")}
+        <input type="text" id="dir-q" placeholder="搜索当前目录下的文件或文件夹…" value="${esc(d.search)}">
+      </label>
+      <select class="select" id="dir-sort">
+        <option value="name" ${d.sort === "name" ? "selected" : ""}>按名称排序</option>
+        <option value="date" ${d.sort === "date" ? "selected" : ""}>按修改时间排序</option>
+      </select>
+      <button class="btn sm ghost" id="dir-refresh" title="重新读取当前目录">${icon("refresh")} 刷新</button>`;
+  }
+
   function shell() {
     const mode = lib().mode || "albums";
+    const isDir = mode === "dirs";
     const filters = filtersOf(mode);
     const active = filterKey(mode);
     return `
       <div class="library-layout">
         <aside class="filters" id="filters">
-          <div class="filters-title">${mode === "tracks" ? "筛选单曲" : "筛选专辑"}</div>
-          ${filters.map(
-            (f) => `
-            <button class="filter-item ${active === f.key ? "is-active" : ""}" data-filter="${f.key}">
-              <span style="display:flex;align-items:center;gap:8px">${icon(f.icon)}${esc(filterLabel(mode, f))}</span>
-              <span class="filter-count" data-count="${f.key}">—</span>
-            </button>`
-          ).join("")}
+          ${isDir ? `
+            <div class="filters-title">真实目录</div>
+            <div class="dir-side">
+              <div class="dir-side-label">音乐库根目录</div>
+              <div class="dir-side-path" id="dir-root">读取中…</div>
+              <div class="dir-side-label" style="margin-top:16px">关于此模式</div>
+              <div class="dir-side-note">按磁盘上的实际文件夹逐级浏览，与「专辑 / 单曲」的元数据视图相互独立。可用来核对扫描是否漏掉文件，或查看尚未入库的音频。</div>
+              <div class="dir-side-stat" id="dir-side-stat"></div>
+            </div>` : `
+            <div class="filters-title">${mode === "tracks" ? "筛选单曲" : "筛选专辑"}</div>
+            ${filters.map(
+              (f) => `
+              <button class="filter-item ${active === f.key ? "is-active" : ""}" data-filter="${f.key}">
+                <span style="display:flex;align-items:center;gap:8px">${icon(f.icon)}${esc(filterLabel(mode, f))}</span>
+                <span class="filter-count" data-count="${f.key}">—</span>
+              </button>`
+            ).join("")}`}
         </aside>
         <section class="library-main">
           <div class="toolbar-row">
             <div class="seg" id="lib-mode">
               <button data-mode="albums" class="${mode === "albums" ? "is-active" : ""}">专辑</button>
               <button data-mode="tracks" class="${mode === "tracks" ? "is-active" : ""}">单曲</button>
+              <button data-mode="dirs" class="${isDir ? "is-active" : ""}">目录</button>
             </div>
+            ${isDir ? dirToolbarHtml() : `
             <div class="seg" id="lib-cover-mode" title="封面统计与显示口径">
               <button data-cmode="embed" class="${coverMode === "embed" ? "is-active" : ""}">内嵌封面</button>
               <button data-cmode="folder" class="${coverMode === "folder" ? "is-active" : ""}">目录封面</button>
@@ -93,14 +151,16 @@
             <div id="lib-selection" class="hidden" style="display:flex;align-items:center;gap:8px">
               <span class="muted" id="lib-sel-count">已选 0 张</span>
               <button class="btn sm ghost" id="lib-clear-sel">取消</button>
-            </div>
+            </div>`}
           </div>
+          ${isDir ? `<div class="dir-breadcrumb" id="dir-breadcrumb"></div>` : ""}
           <div class="album-grid" id="album-grid">
-            <div class="loading" style="grid-column:1/-1"><span class="spinner"></span>正在读取曲库…</div>
+            <div class="loading" style="grid-column:1/-1"><span class="spinner"></span>正在读取${isDir ? "目录" : "曲库"}…</div>
           </div>
           <div class="pager" id="lib-pager"></div>
         </section>
       </div>
+      ${isDir ? "" : `
       <div class="selection-dock" id="lib-dock" hidden>
         <span class="dock-count" id="dock-count"></span>
         <div class="dock-actions">
@@ -108,7 +168,7 @@
           <button class="btn sm" id="dock-wash">${icon("wash")}刷洗队列</button>
           <button class="btn sm danger solid" id="dock-clear">${icon("alert")}清空元数据</button>
         </div>
-      </div>`;
+      </div>`}`;
   }
 
   function badges(item) {
@@ -186,10 +246,143 @@
       </tr>`;
   }
 
+  function dirRow(item) {
+    const isDir = item.is_dir;
+    const glyph = isDir
+      ? icon("folder")
+      : item.is_audio
+        ? icon("play")
+        : `<span class="dir-generic">•</span>`;
+    const type = isDir
+      ? `<span class="tag blue">文件夹</span>`
+      : item.is_audio
+        ? `<span class="tag ok">音频</span>`
+        : `<span class="tag">${esc(item.ext || "文件")}</span>`;
+    const actions = isDir
+      ? `<button class="btn sm ghost" data-dir-open="${attr(item.path)}">进入</button>`
+      : item.is_audio
+        ? `<button class="btn sm ghost" data-file-detail="${attr(item.path)}" data-file-name="${attr(item.name)}">详情</button>
+           <a class="btn sm ghost" href="/api/files/download?path=${encodeURIComponent(item.path)}&token=${encodeURIComponent(window.TT.state.token)}" download title="下载该音频">下载</a>`
+        : `<span class="muted">—</span>`;
+    return `
+      <tr class="dir-row ${isDir ? "is-dir" : ""}" data-dir-path="${attr(item.path)}"
+          data-dir-isdir="${isDir}" data-dir-audio="${item.is_audio}" data-dir-name="${attr(item.name)}"
+          style="${isDir || item.is_audio ? "cursor:pointer" : ""}">
+        <td class="strong"><div class="dir-name">${glyph}${esc(item.name)}</div></td>
+        <td>${type}</td>
+        <td class="num">${isDir ? "—" : fmtBytes(item.size)}</td>
+        <td class="num">${esc(item.mtime)}</td>
+        <td>${actions}</td>
+      </tr>`;
+  }
+
+  function enterDir(path) {
+    const d = dirState();
+    d.path = path || "";
+    d.offset = 0;
+    d.search = "";
+    const box = $("#dir-q");
+    if (box) box.value = "";
+    load();
+  }
+
+  // 按文件名在曲库里找对应曲目，找到就复用现有详情抽屉；未入库则如实提示。
+  async function openDirFile(name) {
+    try {
+      const resp = await api(`/api/studio/tracks?filter=all&q=${encodeURIComponent(name)}&size=200`);
+      const hit = (resp.items || []).find((t) => t.filename === name);
+      if (hit) return window.TT.openTrackDetail(hit.id);
+    } catch (err) {
+      // 查询失败时走下面的降级提示
+    }
+    toast(`「${name}」尚未登记到曲库，可先执行一次扫描入库`, "warn");
+  }
+
+  function bindDirEvents() {
+    $$("#album-grid .dir-row").forEach((row) => {
+      row.addEventListener("click", (event) => {
+        if (event.target.closest("button") || event.target.closest("a")) return;
+        if (row.dataset.dirIsdir === "true") return enterDir(row.dataset.dirPath);
+        if (row.dataset.dirAudio === "true") return openDirFile(row.dataset.dirName);
+      });
+    });
+    $$("#album-grid [data-dir-open]").forEach((btn) => {
+      btn.addEventListener("click", () => enterDir(btn.dataset.dirOpen));
+    });
+    $$("#album-grid [data-file-detail]").forEach((btn) => {
+      btn.addEventListener("click", () => openDirFile(btn.dataset.fileName));
+    });
+    const crumbs = $("#dir-breadcrumb");
+    if (crumbs) {
+      $$("#dir-breadcrumb [data-dir-crumb]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const d = dirState();
+          const next = btn.dataset.dirCrumb;
+          if (next === d.path) return;
+          d.path = next;
+          d.offset = 0;
+          load();
+        });
+      });
+    }
+  }
+
+  function paintDirs() {
+    const grid = $("#album-grid");
+    if (!grid) return;
+    grid.style.display = "block";
+    const d = dirState();
+    const crumb = $("#dir-breadcrumb");
+    if (crumb) crumb.innerHTML = dirBreadcrumbHtml(d.path);
+
+    if (!dirData.items.length) {
+      grid.innerHTML = `<div class="empty">${icon("folder")}
+        <div>${d.search ? "没有匹配的文件或文件夹" : "此目录为空"}</div>
+        <div class="muted" style="margin-top:6px">${d.path ? "点击上方「上级」返回" : "这是当前音乐库的根目录"}</div>
+      </div>`;
+    } else {
+      grid.innerHTML = `<div class="table-wrap"><table class="table dir-table">
+        <thead><tr><th>名称</th><th style="width:92px">类型</th><th style="width:110px">大小</th><th style="width:160px">修改时间</th><th style="width:170px">操作</th></tr></thead>
+        <tbody>${dirData.items.map(dirRow).join("")}</tbody></table></div>`;
+      bindDirEvents();
+    }
+
+    const stat = $("#dir-side-stat");
+    if (stat) stat.textContent = `本层共 ${fmtNum(dirData.total)} 项`;
+
+    const pager = $("#lib-pager");
+    if (pager) {
+      const pages = Math.max(1, Math.ceil(dirData.total / DIR_PAGE_SIZE));
+      const page = Math.floor(d.offset / DIR_PAGE_SIZE) + 1;
+      pager.innerHTML = dirData.total
+        ? `<button class="btn sm ghost" id="dir-prev" ${page <= 1 ? "disabled" : ""}>上一页</button>
+           <span>第 ${page} / ${pages} 页 · 共 ${fmtNum(dirData.total)} 项</span>
+           <button class="btn sm ghost" id="dir-next" ${page >= pages ? "disabled" : ""}>下一页</button>`
+        : "";
+      if ($("#dir-prev")) {
+        $("#dir-prev").addEventListener("click", () => {
+          d.offset = Math.max(0, d.offset - DIR_PAGE_SIZE);
+          load();
+        });
+      }
+      if ($("#dir-next")) {
+        $("#dir-next").addEventListener("click", () => {
+          d.offset += DIR_PAGE_SIZE;
+          load();
+        });
+      }
+    }
+  }
+
   function paint() {
     const mode = lib().mode || "albums";
     const grid = $("#album-grid");
     if (!grid) return;
+
+    if (mode === "dirs") {
+      paintDirs();
+      return;
+    }
 
     if (mode === "tracks") {
       const rows = data.items.map((item) => trackRow(item, focusTrackId)).join("");
@@ -318,6 +511,44 @@
   async function load() {
     const mode = lib().mode || "albums";
     const grid = $("#album-grid");
+
+    if (mode === "dirs") {
+      if (grid) {
+        grid.innerHTML = `<div class="loading" style="grid-column:1/-1"><span class="spinner"></span>正在读取目录…</div>`;
+      }
+      const d = dirState();
+      const params = new URLSearchParams({
+        path: d.path,
+        limit: String(DIR_PAGE_SIZE),
+        offset: String(d.offset),
+        sort: d.sort,
+        folders_first: "true",
+      });
+      if (d.search) params.set("search", d.search);
+      try {
+        dirData = await api("/api/files?" + params.toString());
+        // Windows 上后端返回反斜杠路径；统一成正斜杠，面包屑与下级请求才能正确逐级拼接
+        (dirData.items || []).forEach((it) => { it.path = String(it.path).replace(/\\/g, "/"); });
+        // 库根路径只取一次，展示在左侧信息面板，便于确认当前浏览的是哪个库
+        if (!dirRootPath) {
+          try {
+            const settings = await api("/api/studio/settings");
+            dirRootPath = (settings.paths && settings.paths.library_root) || "—";
+          } catch (err) {
+            dirRootPath = "—";
+          }
+        }
+        const rootNode = $("#dir-root");
+        if (rootNode) rootNode.textContent = dirRootPath;
+        paint();
+      } catch (err) {
+        if (grid) {
+          grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${icon("alert")}<div>${esc(err.message)}</div></div>`;
+        }
+      }
+      return;
+    }
+
     if (grid && !data.items.length) {
       grid.innerHTML = `<div class="loading" style="grid-column:1/-1"><span class="spinner"></span>正在读取曲库…</div>`;
     }
@@ -548,9 +779,9 @@
 
   async function render(root, params) {
     const state = lib();
-    state.mode = state.mode === "tracks" ? "tracks" : "albums";
+    if (DIR_MODES.indexOf(state.mode) < 0) state.mode = "albums";
     // 从首页覆盖率 / 浮动栏跳进来时可以指定初始视图与筛选
-    if (params && params.mode) state.mode = params.mode === "tracks" ? "tracks" : "albums";
+    if (params && params.mode && DIR_MODES.indexOf(params.mode) >= 0) state.mode = params.mode;
     if (params && params.filter) {
       if (state.mode === "tracks") state.trackFilter = params.filter;
       else state.filter = params.filter;
@@ -570,12 +801,49 @@
       state.mode = btn.dataset.mode;
       state.page = 1;
       data = { items: [], total: 0, pages: 1, facets: {} };
+      dirData = { items: [], total: 0 };
       render(root);
     });
 
+    // 目录模式的导航控件（这些节点只在 dirs 视图里存在）
+    if (state.mode === "dirs") {
+      const up = $("#dir-up");
+      if (up) {
+        up.addEventListener("click", () => {
+          const d = dirState();
+          const idx = d.path.lastIndexOf("/");
+          enterDir(idx < 0 ? "" : d.path.slice(0, idx));
+        });
+      }
+      const qBox = $("#dir-q");
+      if (qBox) {
+        let dirQTimer = null;
+        qBox.addEventListener("input", (event) => {
+          clearTimeout(dirQTimer);
+          dirQTimer = setTimeout(() => {
+            const d = dirState();
+            d.search = event.target.value.trim();
+            d.offset = 0;
+            load();
+          }, 260);
+        });
+      }
+      const sortSel = $("#dir-sort");
+      if (sortSel) {
+        sortSel.addEventListener("change", (event) => {
+          dirState().sort = event.target.value;
+          dirState().offset = 0;
+          load();
+        });
+      }
+      const refresh = $("#dir-refresh");
+      if (refresh) refresh.addEventListener("click", () => load());
+    }
+
     // 封面口径切换：内嵌看标签，目录只看专辑目录里的 cover.jpg
     // 只切换本页的展示口径，不写入 settings —— 刷洗/刮削的封面模式由各自页面控制
-    $("#lib-cover-mode").addEventListener("click", (event) => {
+    const coverSeg = $("#lib-cover-mode");
+    if (coverSeg) coverSeg.addEventListener("click", (event) => {
       const btn = event.target.closest("[data-cmode]");
       if (!btn || btn.dataset.cmode === coverMode) return;
       coverMode = btn.dataset.cmode;
@@ -595,7 +863,8 @@
     });
 
     let qTimer = null;
-    $("#lib-q").addEventListener("input", (event) => {
+    const libQ = $("#lib-q");
+    if (libQ) libQ.addEventListener("input", (event) => {
       clearTimeout(qTimer);
       qTimer = setTimeout(() => {
         state.q = event.target.value.trim();
@@ -603,7 +872,8 @@
         load();
       }, 260);
     });
-    $("#lib-sort").addEventListener("change", (event) => {
+    const libSort = $("#lib-sort");
+    if (libSort) libSort.addEventListener("change", (event) => {
       state.sort = event.target.value;
       state.page = 1;
       load();
