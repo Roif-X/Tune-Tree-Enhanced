@@ -532,6 +532,7 @@ class MetadataScraper:
         filename: str,
         current_meta: Dict,
         api_order: Optional[List[str]] = None,
+        retry_below: int = 50,
     ) -> Optional[Dict]:
         """按用户配置的音源优先顺序刮削（刮削中心使用）。
 
@@ -558,7 +559,7 @@ class MetadataScraper:
         # 文件名只有 "A - B" 时顺序可能猜反（如「胡思乱想-王菲」）：
         # 命中结果与关键词明显对不上时，换另一侧当歌手再搜一遍，取匹配度更高的。
         swapped = self._swapped_keywords(keywords)
-        if swapped and (best is None or (best.get("_match_percent") or 0) < 50):
+        if swapped and (best is None or (best.get("_match_percent") or 0) < retry_below):
             logger.info(
                 "文件名顺序可能猜反，按 %s / %s 反序重搜一次",
                 swapped["title"], swapped["artist"],

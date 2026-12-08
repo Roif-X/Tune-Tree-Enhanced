@@ -57,6 +57,9 @@ logger = logging.getLogger("tunetree")
 ALBUM_COVER_FILENAME = "cover.jpg"
 # 预览完整清单的上限：避免超大库一次把几万条塞进响应
 MAX_PLAN_ITEMS = 3000
+# 逐首封面没有专辑信息可交叉验证，必须靠歌名/艺术家匹配度兜底：
+# 正序、反序两次都低于该百分比就跳过，宁可不写也不塞错图。
+TRACK_COVER_MIN_MATCH = 60
 scraper = MetadataScraper()
 
 # 日志/提示里展示的音源名称
@@ -623,6 +626,135 @@ def process_album_cover(album, action: str, actions: dict,
     return {"changed": changed, "saved_bytes": saved, "message": message}
 
 
+def _track_cover_action(track, actions: dict) -> str | None:
+    """未归属专辑的曲目：只按曲目自身状态判断封面动作。"""
+    if actions.get("cover_force"):
+        return "force"
+    if not track["has_cover"] and (
+        actions.get("cover_missing") or actions.get("cover_upgrade")
+    ):
+        return "missing"
+    if track["has_cover"] and actions.get("cover_upgrade"):
+        return "upgrade"
+    if track["has_cover"] and actions.get("cover_compress"):
+        return "compress"
+    return None
+
+
+def process_track_cover(track, action: str, settings: dict) -> dict:
+    """给未归属专辑的曲目单独抓内嵌封面。
+
+    没有专辑可做交叉验证，因此严格依赖文件名解析出的歌名/艺术家：
+    第一次按现有顺序搜，匹配度不足时换序再搜一次，两次都低于
+    TRACK_COVER_MIN_MATCH 就跳过，不写任何封面。
+    """
+    conf = settings.get("cover", {})
+    data = None
+    mime = "image/jpeg"
+    note = ""
+    match_percent = None
+
+    if action == "compress":
+        import base64
+
+        raw = get_cover_b64(track["path"])
+        if not raw:
+            return {"changed": False, "message": "无内嵌封面可压缩"}
+        try:
+            data = base64.b64decode(raw)
+        except Exception:  # noqa: BLE001
+            return {"changed": False, "message": "内嵌封面读取失败"}
+        info = inspect_image(data) or {}
+        max_kb = int(conf.get("max_kb", 2048))
+        compress_side = int(conf.get("compress_max_side", 1500))
+        if not (
+            compress_side > 0
+            and (
+                max(int(info.get("width", 0)), int(info.get("height", 0))) > compress_side
+                or (max_kb > 0 and len(data) > max_kb * 1024)
+            )
+        ):
+            return {"changed": False, "message": "封面已符合压缩规则"}
+    else:
+        meta = {
+            "title": track["title"],
+            "artist": track["artist"],
+            "album": track["album"],
+        }
+        scraped = scraper.scrape_with_priority(
+            track["path"],
+            meta,
+            settings.get("sources"),
+            retry_below=TRACK_COVER_MIN_MATCH,
+        )
+        if not scraped:
+            return {"changed": False, "message": "正序/反序均未搜到结果，已跳过"}
+        match_percent = int(scraped.get("_match_percent") or 0)
+        if match_percent < TRACK_COVER_MIN_MATCH:
+            return {
+                "changed": False,
+                "message": (
+                    f"正序/反序最高匹配度 {match_percent}%，"
+                    f"低于 {TRACK_COVER_MIN_MATCH}%，已跳过"
+                ),
+            }
+        fetched = fetch_high_res_cover(
+            scraped.get("_source") or "",
+            scraped.get("_id") or "",
+            int(conf.get("min_side", 1000)),
+        )
+        if fetched:
+            data = fetched["data"]
+            mime = fetched.get("mime") or "image/jpeg"
+            note = f"{fetched.get('width')}×{fetched.get('height')}"
+        elif scraped.get("_cover_data"):
+            import base64
+
+            try:
+                data = base64.b64decode(scraped["_cover_data"])
+            except Exception:  # noqa: BLE001
+                data = None
+            note = "刮削接口封面"
+
+    if not data:
+        return {"changed": False, "message": "没有可写入的封面"}
+
+    # 与专辑封面共用压缩口径：超边长或超体积时重新编码
+    final_data = data
+    try:
+        info = inspect_image(data) or {}
+        max_kb = int(conf.get("max_kb", 2048))
+        compress_side = int(conf.get("compress_max_side", 1500))
+        if (
+            compress_side > 0
+            and conf.get("compress_oversize", True)
+            and (
+                max(int(info.get("width", 0)), int(info.get("height", 0))) > compress_side
+                or (max_kb > 0 and len(data) > max_kb * 1024)
+            )
+        ):
+            final_data, mime = optimize_cover(
+                data,
+                max_side=compress_side,
+                quality=int(conf.get("jpeg_quality", 92)),
+            )
+            info = inspect_image(final_data) or info
+            note = f"{info.get('width')}×{info.get('height')}"
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("逐首封面压缩失败（按原图写入）: %s", exc)
+
+    try:
+        write_cover(track["path"], final_data, mime)
+        update_track_metadata(track["id"], {"has_cover": 1})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("逐首内嵌封面写入失败 %s: %s", track["filename"], exc)
+        return {"changed": False, "error": str(exc)}
+
+    if match_percent is not None:
+        note = f"{note}，匹配度 {match_percent}%"
+    return {"changed": True, "message": note or "已写入内嵌封面"}
+
+
 # --------------------------------------------------------------------------
 # 标签 / 歌词处理
 # --------------------------------------------------------------------------
@@ -935,8 +1067,23 @@ def build_plan(scope: dict, actions: dict, settings: dict,
     track_loop = any(actions.get(k) for k in (
         "tags", "lyrics", "cover_remove", "lyrics_remove", "strip_tags"))
 
+    write_folder, write_embed = write_targets(cover_mode(settings))
+    # 未归属专辑的曲目没有专辑封面目标：内嵌模式下按单曲逐首抓，目录模式没有可靠落点，跳过。
+    track_cover_targets = []
+    if cover_loop and write_embed:
+        for track in tracks:
+            if track["album_id"]:
+                continue
+            action = _track_cover_action(track, actions)
+            if action:
+                track_cover_targets.append((track, action))
+
     # 先给出总步数，前端按「已扫描 / 总数」显示进度；每处理一条回报一次
-    total_units = (len(albums) if cover_loop else 0) + (len(tracks) if track_loop else 0)
+    total_units = (
+        (len(albums) if cover_loop else 0)
+        + len(track_cover_targets)
+        + (len(tracks) if track_loop else 0)
+    )
     done_units = 0
 
     def report(phase, processed=None, total=None):
@@ -976,11 +1123,15 @@ def build_plan(scope: dict, actions: dict, settings: dict,
             if done_units % 5 == 0 or done_units >= total_units:
                 report("scan")
 
+    # 逐首封面候选只做本地判断，不联网；统一计入已扫描
+    if track_cover_targets:
+        done_units += len(track_cover_targets)
+        report("scan")
+
     # 删除目录封面：只在「整张专辑都在范围内」时删 cover.jpg，
     # 单曲范围下删专辑封面会波及没勾选的曲目，不做。
     folder_cover_albums = []
     if actions.get("cover_remove"):
-        write_folder, _ = write_targets(cover_mode(settings))
         if write_folder and whole_albums:
             for album in albums:
                 target_dir = album_track_dir(album)
@@ -1056,26 +1207,20 @@ def build_plan(scope: dict, actions: dict, settings: dict,
 
     # 受影响的曲目范围：只有写内嵌封面才会重写专辑内每首歌；
     # 目录模式只落一张 cover.jpg，不能把整张专辑的曲目都算成「会改写音频」。
-    write_folder, write_embed = write_targets(cover_mode(settings))
     cover_album_ids = {c["album_id"] for c in cover_targets} if write_embed else set()
-    # 真正会写内嵌封面的曲目，只来自封面目标的专辑，不能把只改标签的曲目算进来
+    # 真正会写内嵌封面的曲目 = 封面目标专辑内曲目 + 未归属专辑但逐首抓封面的曲目
     cover_embed_count = sum(1 for t in tracks if t["album_id"] in cover_album_ids)
-    # 未归属专辑的曲目没有专辑封面目标，即使选了内嵌模式也刷不到；
-    # 单独计数，让预览如实说明，而不是让用户以为封面已被处理。
-    cover_albumless_tracks = 0
-    if cover_loop and write_embed:
-        only_missing = bool(actions.get("cover_missing")) and not any(
-            actions.get(k) for k in ("cover_upgrade", "cover_compress", "cover_force")
-        )
-        cover_albumless_tracks = sum(
-            1 for t in tracks
-            if not t["album_id"] and (not only_missing or not t["has_cover"])
-        )
+    cover_embed_count += len(track_cover_targets)
+    # 未归属专辑、本次按单曲逐首尝试抓封面的曲目数
+    cover_albumless_tracks = len(track_cover_targets)
+    track_cover_ids = {track["id"] for track, _ in track_cover_targets}
     target_ids = set(track_targets)
     affected = {
         t["id"]: t
         for t in tracks
-        if t["album_id"] in cover_album_ids or t["id"] in target_ids
+        if t["album_id"] in cover_album_ids
+        or t["id"] in target_ids
+        or t["id"] in track_cover_ids
     }
     tagged = sum(1 for t in affected.values() if tag_complete(t))
     # 专辑范围：被改写/新增 cover.jpg 的专辑、要删目录封面的专辑，以及曲目级目标所属专辑
@@ -1096,6 +1241,17 @@ def build_plan(scope: dict, actions: dict, settings: dict,
             "cover_side": c.get("cover_side") or 0,
         }
         for c in cover_targets
+    ] + [
+        {
+            "kind": "track_cover",
+            "action": "track_cover",
+            "label": "逐首封面",
+            "track_id": track["id"],
+            "artist": track["artist"] or "未知艺术家",
+            "title": track["title"] or track["filename"] or "未知曲目",
+            "cover_side": 0,
+        }
+        for track, _ in track_cover_targets
     ] + [
         {
             "kind": "cover",
@@ -1204,23 +1360,36 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
 
     cover_targets = []
     blocked = cover_blocked(settings, library_id)
+    write_folder, write_embed = write_targets(cover_mode(settings))
+    cover_loop = not blocked and any(
+        actions.get(k) for k in
+        ("cover_missing", "cover_upgrade", "cover_compress", "cover_force")
+    )
     if blocked:
         job.log(
             f"封面模式：目录封面；{blocked['reason']}，本次跳过封面拉取与写入",
             level="warning",
         )
-    if not blocked and any(actions.get(k) for k in ("cover_missing", "cover_upgrade",
-                                                    "cover_compress", "cover_force")):
+    if cover_loop:
         for album in albums:
             state = current_album_cover(album, root, cover_mode(settings))
             action = _needs_cover_action(album, state, actions, settings)
             if action:
                 cover_targets.append((album, action))
 
+    # 未归属专辑的曲目：内嵌模式按单曲逐首抓；目录模式没有可靠落点，不写。
+    track_cover_targets = []
+    if cover_loop and write_embed:
+        for track in tracks:
+            if track["album_id"]:
+                continue
+            action = _track_cover_action(track, actions)
+            if action:
+                track_cover_targets.append((track, action))
+
     # 删除目录封面：只在整张专辑都在范围内时删 cover.jpg（单曲范围不波及其他曲目）
     folder_cover_albums = []
     if actions.get("cover_remove"):
-        write_folder, _ = write_targets(cover_mode(settings))
         if write_folder and whole_albums:
             for album in albums:
                 target_dir = album_track_dir(album)
@@ -1246,16 +1415,20 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
                     or del_state["cover"] or del_state["lyrics"]):
                 track_targets.append(track)
 
-    job.set_total(len(cover_targets) + len(folder_cover_albums) + len(track_targets))
+    job.set_total(
+        len(cover_targets) + len(track_cover_targets)
+        + len(folder_cover_albums) + len(track_targets)
+    )
     job.log(
         f"范围解析完成：专辑 {len(albums)} 张，曲目 {len(tracks)} 首；"
-        f"待处理封面 {len(cover_targets)} 张、删除目录封面 {len(folder_cover_albums)} 张、"
-        f"曲目 {len(track_targets)} 首"
+        f"待处理专辑封面 {len(cover_targets)} 张、逐首封面 {len(track_cover_targets)} 首、"
+        f"删除目录封面 {len(folder_cover_albums)} 张、曲目 {len(track_targets)} 首"
     )
 
     # 体积对比口径：本次真正会被写入的曲目（封面按专辑生效，专辑内每首都可能被重写），
     # 不含生成的 cover.jpg，否则内嵌变大与目录新增文件会互相抵消，看不出真实变化。
     affected: dict[int, dict] = {t["id"]: t for t in track_targets}
+    affected.update({track["id"]: track for track, _ in track_cover_targets})
     cover_album_ids = {album["id"] for album, _ in cover_targets}
     cover_album_ids |= {album["id"] for album in folder_cover_albums}
     if cover_album_ids:
@@ -1269,7 +1442,7 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
             f"（统计耗时 {before['seconds']} 秒）"
         )
 
-    if not cover_targets and not folder_cover_albums and not track_targets:
+    if not cover_targets and not track_cover_targets and not folder_cover_albums and not track_targets:
         job.set_message("没有需要刷洗的内容")
         return {"message": "没有需要刷洗的内容"}
 
@@ -1338,6 +1511,40 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
         finally:
             job.bump("processed")
             commit()
+
+    for index, (track, action) in enumerate(track_cover_targets, start=1):
+        if job.cancel_event.is_set():
+            break
+        try:
+            result = process_track_cover(track, action, settings)
+            if result.get("error"):
+                job.bump("failed")
+                _remember(failed_tracks, track, result["error"])
+                job.log(
+                    f"逐首封面失败：{track['filename']} - {result['error']}",
+                    level="error",
+                )
+            elif result.get("changed"):
+                job.bump("succeeded")
+                job.log(
+                    f"[逐首封面 {index}/{len(track_cover_targets)}] "
+                    f"{track['filename']}：{result.get('message')}"
+                )
+            else:
+                job.bump("skipped")
+                _remember(skipped_tracks, track, result.get("message") or "未找到高匹配封面")
+                job.log(
+                    f"[逐首封面 {index}/{len(track_cover_targets)}] "
+                    f"{track['filename']}：{result.get('message') or '已跳过'}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            job.bump("failed")
+            _remember(failed_tracks, track, str(exc))
+            job.log(f"逐首封面失败：{track['filename']} - {exc}", level="error")
+        finally:
+            job.bump("processed")
+            if index % 5 == 0:
+                commit()
 
     for index, track in enumerate(track_targets, start=1):
         if job.cancel_event.is_set():

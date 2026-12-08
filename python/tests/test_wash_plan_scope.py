@@ -82,7 +82,7 @@ def test_folder_mode_tag_tracks_not_counted_as_embed_cover(library, make_track):
 
 
 def test_embed_mode_reports_albumless_tracks(library, make_track):
-    """内嵌模式下未归属专辑的曲目没有封面目标，预览要单独说明，不能算成已处理。"""
+    """内嵌模式下未归属专辑的曲目按单曲逐首处理，预览要计入内嵌封面。"""
     track = make_track(name="01. 无标签.mp3", album="临时", artist="临时")
     from models.db import get_db
 
@@ -99,8 +99,9 @@ def test_embed_mode_reports_albumless_tracks(library, make_track):
     )
 
     assert plan["cover_mode"] == "embed"
-    assert plan["cover_embed_tracks"] == 0
+    assert plan["cover_embed_tracks"] == 1
     assert plan["cover_albumless_tracks"] == 1
+    assert any(item["kind"] == "track_cover" for item in plan["plan_items"])
 
 
 def test_plan_items_are_counted_not_html_length(library, make_track):

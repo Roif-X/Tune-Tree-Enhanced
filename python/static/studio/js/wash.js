@@ -621,7 +621,7 @@
         ? `<div class="cover-mode-alert" style="margin-bottom:10px">目录封面模式：${esc(preview.cover_blocked.reason)}。本次不拉取、也不写入封面，只处理封面以外的元数据。</div>`
         : ""}
       ${albumless
-        ? `<div class="cover-mode-alert" style="margin-bottom:10px">有 ${fmtNum(albumless)} 首曲目尚未归属专辑，封面按专辑刷洗，本次不会为它们写封面。可先补全标签并重新扫描，再刷一次封面。</div>`
+        ? `<div class="cover-mode-alert" style="margin-bottom:10px">有 ${fmtNum(albumless)} 首曲目尚未归属专辑，将按文件名逐首抓取内嵌封面；正序、反序都低于匹配阈值时会跳过。</div>`
         : ""}
       <div class="preview-scope">
         ${showFolderLine ? `<div class="preview-line">
@@ -632,7 +632,7 @@
         ${showEmbedLine ? `<div class="preview-line">
           <span>内嵌封面</span>
           <b>${fmtNum(preview.cover_embed_tracks || 0)} 首单曲</b>
-          <em>会重写音频文件</em>
+          <em>${albumless ? "逐首抓取，低匹配跳过" : "会重写音频文件"}</em>
         </div>` : ""}
         <div class="preview-line">
           <span>标签 / 歌词</span>
@@ -654,7 +654,7 @@
   }
 
   const BREAKDOWN_ORDER = [
-    "missing", "upgrade", "compress", "force", "tags", "lyrics", "tags_lyrics",
+    "missing", "upgrade", "compress", "force", "track_cover", "tags", "lyrics", "tags_lyrics",
     "cover_remove", "lyrics_remove", "cover_lyrics_remove", "strip", "delete",
   ];
 
@@ -674,6 +674,7 @@
     upgrade: "升级",
     compress: "压缩",
     force: "强刷",
+    track_cover: "逐首封面",
     delete: "删封面",
     tags: "标签",
     lyrics: "歌词",
@@ -712,6 +713,7 @@
   // 行尾补充信息：封面显示当前边长，标签/歌词显示作用对象
   function planTail(item) {
     if (item.kind === "track") return "曲目";
+    if (item.kind === "track_cover") return "逐首内嵌";
     return item.cover_side ? item.cover_side + "px" : "无封面";
   }
 
@@ -1020,11 +1022,11 @@
       } else if (mode === "embed") {
         if (embedTracks) {
           writeLine = `封面只写入音频文件的内嵌标签（${fmtNum(embedTracks)} 首），不会改动目录里的封面图片。`;
+          if (albumless) {
+            writeLine += ` 其中 ${fmtNum(albumless)} 首未归属专辑，按单曲逐首刮削，正反序都不匹配则跳过。`;
+          }
         } else {
           writeLine = "本次没有可写入的内嵌封面，音频文件的封面保持不变。";
-          if (albumless) {
-            writeLine += ` 有 ${fmtNum(albumless)} 首尚未归属专辑，需先补全标签并重新扫描后再刷封面。`;
-          }
         }
         if (audioTouched) writeLine += " 标签 / 歌词仍会改写音频文件。";
       } else if (mode === "folder") {
