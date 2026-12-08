@@ -1457,12 +1457,20 @@ def run_wash(job, scope: dict, actions: dict, settings: dict,
         # 只留够用的排查信息，避免 job.detail 膨胀
         if len(bucket) >= 500:
             return
+
+        def _value(key):
+            # tracks 可能来自 sqlite3.Row（没有 .get），也可能已经是 dict
+            try:
+                return track[key]
+            except (KeyError, IndexError, TypeError):
+                return None
+
         bucket.append(
             {
-                "id": track["id"],
-                "filename": track.get("filename"),
-                "title": track.get("title"),
-                "album": track.get("album"),
+                "id": _value("id"),
+                "filename": _value("filename"),
+                "title": _value("title"),
+                "album": _value("album"),
                 "reason": (reason or "")[:120],
             }
         )
