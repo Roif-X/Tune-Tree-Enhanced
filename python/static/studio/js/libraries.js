@@ -336,6 +336,7 @@
       if (event.target.closest("#lib-scan")) {
         try {
           await api("/api/scan", { method: "POST" });
+          if (window.App && window.App.scanStarted) window.App.scanStarted();
           toast("已开始扫描当前音乐库，进度在右上角", "ok");
         } catch (err) {
           toast(err.message, "error");

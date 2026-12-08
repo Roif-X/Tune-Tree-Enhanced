@@ -17,6 +17,7 @@
   let current = "overview";
   let runningIds = new Set();
   let statusTimer = null;
+  let scanFastTimer = null;
   // 每次导航自增；异步视图晚到的渲染不能覆盖已经切走的页面
   let renderSeq = 0;
 
@@ -136,6 +137,32 @@
     }
   }
 
+  function startFastScanPoll() {
+    if (scanFastTimer) return;
+    scanFastTimer = setInterval(async () => {
+      await refreshStatus();
+      const status = window.TT.state.status;
+      if (!status || !status.scanning) {
+        clearInterval(scanFastTimer);
+        scanFastTimer = null;
+      }
+    }, 1000);
+  }
+
+  // 扫描刚发起时立刻点亮右上角，并进入 1 秒轮询；
+  // 否则 8 秒的常规轮询会让短扫描整个「看不见」。
+  function markScanStarted() {
+    const prev = window.TT.state.status || {};
+    window.TT.state.status = {
+      ...prev,
+      scanning: true,
+      scan_elapsed_seconds: 0,
+      scan_progress: { running: true, phase: "walk", processed: 0, total: 0, percent: 0 },
+    };
+    updateScanBadge(window.TT.state.status);
+    startFastScanPoll();
+  }
+
   async function startScan() {
     const status = window.TT.state.status;
     if (status && status.scanning) {
@@ -144,8 +171,9 @@
     }
     try {
       await api("/api/scan", { method: "POST" });
+      markScanStarted();
       toast("已开始扫描曲库，可在右上角查看进度", "ok");
-      setTimeout(refreshStatus, 800);
+      setTimeout(refreshStatus, 300);
     } catch (err) {
       toast(err.message, "error");
     }
@@ -240,6 +268,7 @@
     go,
     refreshStatus,
     startScan,
+    scanStarted: markScanStarted,
     watchJob(jobId) {
       toast("任务在后台运行，进度可在「任务与日志」查看", "ok");
       if (current === "tasks" && window.Views.tasks) window.Views.tasks.reload();
