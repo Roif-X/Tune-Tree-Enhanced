@@ -12,7 +12,6 @@ AGENTS.md
 python/instance
 python/.env
 .env
-python/config.py
 .trae
 music
 .codefree
