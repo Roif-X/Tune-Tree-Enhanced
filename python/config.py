@@ -71,6 +71,12 @@ DB_PATH = os.path.join(DB_ROOT, "library.db")
 # 会话密钥：优先读环境变量，其次生成随机值（生产环境请务必通过 SECRET_KEY 指定）
 SECRET_KEY = os.environ.get("SECRET_KEY", "") or secrets.token_hex(32)
 
+# 文件名 "A - B.ext" 的取用顺序（仅在文件无内嵌标签、用户也没填歌手/歌名时生效）：
+#   auto          根据目录结构里的歌手名自动判断（默认；判断不了按 artist-title）
+#   artist-title  横杠前是歌手、后是歌名（历史行为）
+#   title-artist  横杠前是歌名、后是歌手
+TRACK_FILENAME_ORDER = os.environ.get("TRACK_FILENAME_ORDER", "auto").strip().lower()
+
 # ── TTML 逐字歌词服务（lain-ttml-api）────────────────────────────
 # 搜索与取词统一走独立服务，TuneTree 只做代理、缓存与编辑。
 TTML_API_BASE = os.environ.get("TTML_API_BASE", "").rstrip("/")

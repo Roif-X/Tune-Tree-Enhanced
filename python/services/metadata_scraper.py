@@ -4,6 +4,7 @@
 """
 
 import re
+import time
 import logging
 import base64
 import unicodedata
@@ -13,6 +14,7 @@ from services.netease_api import NeteaseApi
 from services.qqmusic_api import QQMusicApi
 from services.kugou_api import KugouApi
 from services.apple_music_api import AppleMusicApi
+import config
 
 logger = logging.getLogger("tunetree")
 
@@ -28,6 +30,49 @@ def normalize_str(text: str) -> str:
     if not text:
         return ""
     return unicodedata.normalize("NFKC", text).lower().strip()
+
+
+# 文件名 "A - B.ext" 里的横杠可能是 ASCII hyphen、en dash、em dash 或全角 hyphen。
+_DASH_CHARS = "-\u2013\u2014\uff0d"  # - – — －
+_DASH_INNER = re.escape(_DASH_CHARS)
+# 按第一个横杠切分：左段不含横杠，右段可含（歌名/歌手本身可能带横杠）
+_FILENAME_PAIR_RE = re.compile(
+    "^\\s*([^" + _DASH_INNER + "]+?)\\s*[" + _DASH_INNER + "]\\s*(.+?)\\s*$"
+)
+# 剥离开头的音轨号前缀，避免 "01 - 歌手 - 歌名" 把 "01" 当成歌手
+_TRACK_PREFIX_RE = re.compile(r"^\s*\d{1,3}\s*[.\-_\u2013\u2014\uff0d ]\s*")
+
+
+_KNOWN_ARTIST_CACHE: dict = {"at": 0.0, "keys": set()}
+
+
+def _known_artist_keys() -> set:
+    """曲库里已存在的艺术家名（归一化）。用于判断 "A - B" 哪边是歌手。
+
+    文件名本身有歧义时，库里已有的艺术家名是最可靠的锚点：
+    "胡思乱想-王菲" 里王菲是已知艺术家，就能按「歌名-歌手」解析。
+    """
+    now = time.time()
+    if now - _KNOWN_ARTIST_CACHE["at"] < 60 and _KNOWN_ARTIST_CACHE["keys"]:
+        return _KNOWN_ARTIST_CACHE["keys"]
+    keys = set()
+    try:
+        from models.db import get_db
+
+        rows = get_db().execute("SELECT name FROM artists").fetchall()
+        keys = {_name_key(row["name"]) for row in rows if row["name"]}
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("读取艺术家列表失败，文件名顺序回退目录锚点: %s", exc)
+    _KNOWN_ARTIST_CACHE.update({"at": now, "keys": keys})
+    return keys
+
+
+def _name_key(text: str) -> str:
+    """归一化名称用于目录锚点匹配：NFKC、小写、去除空白与常见标点。"""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFKC", str(text)).lower()
+    return re.sub(r"[\s.,·、_\-\u2013\u2014\uff0d'\"()（）\[\]【】]+", "", s)
 
 
 class RateLimitException(Exception):
@@ -190,6 +235,73 @@ class MetadataScraper:
 
         return None
 
+    @staticmethod
+    def _decide_filename_order(
+        left: str, right: str, dir_artist: Optional[str],
+        known_artists: Optional[set] = None,
+    ) -> str:
+        """判断 "A - B" 中哪一段是歌手。
+
+        - 显式配置 artist-title / title-artist 直接生效；
+        - auto：把目录里的歌手名当锚点，精确命中优先，其次子串命中；
+        - 再做一次曲库已知艺术家锚点，"晴天-王菲" 这种反序也能认出王菲；
+        - 两边都命中或都不命中时回退 artist-title（保持历史行为，
+          避免误伤既有曲库）。
+        """
+        configured = (
+            getattr(config, "TRACK_FILENAME_ORDER", "auto") or "auto"
+        ).strip().lower()
+        if configured in ("artist-title", "title-artist"):
+            return configured
+
+        anchor = _name_key(dir_artist)
+        if anchor:
+            lk, rk = _name_key(left), _name_key(right)
+            if lk == anchor and rk != anchor:
+                return "artist-title"
+            if rk == anchor and lk != anchor:
+                return "title-artist"
+            # 目录歌手名只是文件片段的一部分，如 "晴天-周杰伦Live"
+            if lk and anchor in lk and not (rk and anchor in rk):
+                return "artist-title"
+            if rk and anchor in rk and not (lk and anchor in lk):
+                return "title-artist"
+
+        known = known_artists if known_artists is not None else _known_artist_keys()
+        if known:
+            lk, rk = _name_key(left), _name_key(right)
+            left_known = bool(lk) and lk in known
+            right_known = bool(rk) and rk in known
+            if right_known and not left_known:
+                return "title-artist"
+            if left_known and not right_known:
+                return "artist-title"
+
+        return "artist-title"
+
+    def guess_filename_fields(self, filename: str) -> Dict:
+        """只按文件名猜歌名/艺术家，供手动刮削面板在标签为空时预填。
+
+        与自动刮削共用同一套顺序判断，避免面板猜的和实际搜的不一致。
+        """
+        import os
+
+        stem = os.path.splitext(os.path.basename(filename or ""))[0]
+        stem = _TRACK_PREFIX_RE.sub("", stem).strip()
+        match = _FILENAME_PAIR_RE.match(stem)
+        if not match:
+            return {"title": "", "artist": "", "order": ""}
+        left, right = match.group(1).strip(), match.group(2).strip()
+        if not left or not right:
+            return {"title": "", "artist": "", "order": ""}
+        parts = [p for p in os.path.dirname(filename or "").replace("\\", "/").split("/")
+                 if p and p.strip()]
+        dir_artist = parts[-2] if len(parts) >= 2 else (parts[-1] if parts else None)
+        order = self._decide_filename_order(left, right, dir_artist)
+        if order == "title-artist":
+            return {"title": left, "artist": right, "order": order}
+        return {"title": right, "artist": left, "order": order}
+
     def _build_search_keywords(
         self,
         filename: str,
@@ -234,22 +346,57 @@ class MetadataScraper:
         has_meta_artist = current_meta.get("artist") and current_meta["artist"].strip()
         has_meta_album = current_meta.get("album") and current_meta["album"].strip()
 
-        # 尝试从文件名解析 artist - title 格式（仅当没有用户输入和元数据时）
+        # 目录里的歌手名作为顺序判断的锚点（不改变下面已有的路径兜底逻辑）。
+        dir_artist_hint = None
+        try:
+            _parts = [
+                p for p in os.path.dirname(filename).replace("\\", "/").split("/")
+                if p and p.strip()
+            ]
+            if len(_parts) >= 2:
+                dir_artist_hint = _parts[-2]
+            elif len(_parts) == 1:
+                dir_artist_hint = _parts[0]
+        except Exception:
+            pass
+
+        # 从文件名解析 artist/title（仅当用户输入和元数据都没有这两个字段时）。
+        # 同时支持 "歌手 - 歌名" 与 "歌名 - 歌手"，顺序由目录锚点/配置决定。
         parsed_artist = None
         parsed_title = None
-        if (
+        # 标签只有歌名或只有歌手时也要能补另一半：用已有的那一半判断文件名顺序
+        need_parse = (
             not has_user_title
             and not has_user_artist
-            and not has_meta_title
-            and not has_meta_artist
-        ):
-            match = re.match(r"^\s*([^-]+?)\s*-\s*(.+?)\s*$", filename_no_ext)
+            and not (has_meta_title and has_meta_artist)
+        )
+        if need_parse:
+            stem = _TRACK_PREFIX_RE.sub("", filename_no_ext).strip()
+            match = _FILENAME_PAIR_RE.match(stem)
             if match:
-                parsed_artist = match.group(1).strip()
-                parsed_title = match.group(2).strip()
-                if parsed_artist and parsed_title:
+                left, right = match.group(1).strip(), match.group(2).strip()
+                if left and right:
+                    order = self._decide_filename_order(left, right, dir_artist_hint)
+                    if order == "title-artist":
+                        parsed_title, parsed_artist = left, right
+                    else:
+                        parsed_artist, parsed_title = left, right
+                    # 已有一侧标签时，用它校正左右顺序，比目录锚点更可靠
+                    if has_meta_title and not has_meta_artist:
+                        known_title = self._title_key(current_meta["title"])
+                        if known_title and known_title == self._title_key(left):
+                            parsed_title, parsed_artist = left, right
+                        elif known_title and known_title == self._title_key(right):
+                            parsed_title, parsed_artist = right, left
+                    elif has_meta_artist and not has_meta_title:
+                        known_artist = _name_key(current_meta["artist"])
+                        if known_artist and known_artist == _name_key(left):
+                            parsed_artist, parsed_title = left, right
+                        elif known_artist and known_artist == _name_key(right):
+                            parsed_artist, parsed_title = right, left
                     logger.info(
-                        f"从文件名解析: artist='{parsed_artist}', title='{parsed_title}'"
+                        "从文件名解析(%s): artist=%r, title=%r, 目录锚点=%r",
+                        order, parsed_artist, parsed_title, dir_artist_hint,
                     )
 
         # 确定歌名：优先用户输入，其次元数据，然后解析结果，最后文件名
@@ -339,6 +486,12 @@ class MetadataScraper:
             "year": year,
             "keyword": keyword,
             "exclude_ids": exclude_ids or [],
+            # 歌名与艺术家都来自文件名解析；匹配度低时可尝试反序重搜
+            "_from_filename": bool(
+                parsed_title and parsed_artist
+                and not has_meta_title and not has_meta_artist
+                and not has_user_title and not has_user_artist
+            ),
         }
 
     def scrape(
@@ -388,18 +541,56 @@ class MetadataScraper:
         self._kugou_rate_limited = False
         keywords = self._build_search_keywords(filename, current_meta)
         order = [api for api in (api_order or self.api_order) if api in self.api_order]
+        best = None
         for api_name in order or self.api_order:
             try:
                 result = self._scrape_by_api(api_name, keywords)
                 if result:
-                    return result
+                    best = result
+                    break
             except RateLimitException as exc:
                 logger.warning("%s API 触发风控，跳过: %s", api_name, exc)
                 continue
             except Exception as exc:  # noqa: BLE001
                 logger.warning("%s API 调用失败: %s", api_name, exc)
                 continue
-        return None
+
+        # 文件名只有 "A - B" 时顺序可能猜反（如「胡思乱想-王菲」）：
+        # 命中结果与关键词明显对不上时，换另一侧当歌手再搜一遍，取匹配度更高的。
+        swapped = self._swapped_keywords(keywords)
+        if swapped and (best is None or (best.get("_match_percent") or 0) < 50):
+            logger.info(
+                "文件名顺序可能猜反，按 %s / %s 反序重搜一次",
+                swapped["title"], swapped["artist"],
+            )
+            for api_name in order or self.api_order:
+                try:
+                    retry = self._scrape_by_api(api_name, swapped)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("%s API 反序重搜失败: %s", api_name, exc)
+                    continue
+                if retry and (
+                    best is None
+                    or (retry.get("_match_percent") or 0) > (best.get("_match_percent") or 0)
+                ):
+                    best = retry
+                break
+        return best
+
+    @staticmethod
+    def _swapped_keywords(keywords: Dict) -> Optional[Dict]:
+        if not keywords.get("_from_filename"):
+            return None
+        title = (keywords.get("title") or "").strip()
+        artist = (keywords.get("artist") or "").strip()
+        if not title or not artist:
+            return None
+        swapped = dict(keywords)
+        swapped["title"], swapped["artist"] = artist, title
+        swapped["keyword"] = "|".join(
+            p for p in [swapped["title"], swapped["artist"], swapped.get("album")] if p
+        )
+        return swapped
 
     # Apple Music 需要较高的匹配置信度才采纳，否则顺延到 QQ / 网易云 / 酷狗
     APPLE_MIN_CONFIDENCE = 12.0

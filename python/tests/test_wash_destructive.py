@@ -67,6 +67,9 @@ def test_process_track_strip_clears_file_and_db(monkeypatch):
     )
     monkeypatch.setattr(ws, "_refresh_track_stat", lambda tid, path: None)
     monkeypatch.setattr(ws, "recalc_pending", lambda tid: None)
+    import services.scan_service as scan
+
+    monkeypatch.setattr(scan, "_cleanup_orphaned_artists_albums", lambda lid: None)
 
     result = ws.process_track_metadata(_track(), {"strip_tags": True}, SETTINGS)
 
@@ -77,6 +80,28 @@ def test_process_track_strip_clears_file_and_db(monkeypatch):
     # 标签字段与内嵌封面/歌词标记一并清空
     assert fields["title"] is None and fields["artist"] is None
     assert fields["has_cover"] == 0 and fields["has_lyrics"] == 0
+    # 必须断开旧专辑/艺术家关联，否则曲库预览仍挂在原专辑下
+    assert fields["artist_id"] is None and fields["album_id"] is None
+
+
+def test_refresh_track_stat_keeps_mtime_for_rescan(monkeypatch):
+    """清理后只更新 size，不动 mtime，扫描才会重读并按新标签重建结构。"""
+    import os
+    from types import SimpleNamespace
+
+    calls = []
+
+    class FakeDB:
+        def execute(self, sql, params):
+            calls.append((sql, params))
+
+    monkeypatch.setattr(ws.os, "stat", lambda path: SimpleNamespace(st_size=123))
+    monkeypatch.setattr(ws, "get_db", lambda: FakeDB())
+
+    ws._refresh_track_stat(3, "/music/a.mp3")
+
+    sql = calls[0][0]
+    assert "size=?" in sql and "mtime" not in sql
 
 
 def test_process_track_deletes_cover_and_lyrics(monkeypatch):

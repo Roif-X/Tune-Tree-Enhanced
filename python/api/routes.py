@@ -1979,6 +1979,13 @@ def api_track(track_id: int):
     album_row = _album_row(row["album_id"]) if row["album_id"] else None
     album_cover_path = _album_cover_path(album_row, None) if album_row else None
     d["folder_cover"] = cover_info(album_cover_path) if album_cover_path else {"exists": False, "side": 0, "kb": 0}
+    # 标签为空时手动刮削面板要能预填「文件名里的歌名/歌手」，与自动刮削同一套解析
+    try:
+        from services.metadata_scraper import MetadataScraper
+
+        d["filename_guess"] = MetadataScraper().guess_filename_fields(row["filename"] or "")
+    except Exception:
+        d["filename_guess"] = {"title": "", "artist": "", "order": ""}
     return jsonify(d)
 
 

@@ -59,6 +59,10 @@
         ${fieldRow("year", "年份", t.year, "如 2003")}
         ${fieldRow("track_num", "音轨号", t.track_num, "如 1")}
       </div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
+        <button class="btn sm ghost" id="manual-swap" type="button">⇄ 交换歌曲名 / 艺术家</button>
+        <span class="muted" style="font-size:11.5px">${current.guessApplied ? "歌名与艺术家为空，已按文件名预填；识别反了可一键交换" : "文件名顺序识别反了时可一键交换"}</span>
+      </div>
       <div style="display:flex;align-items:center;gap:10px;margin:14px 0 10px">
         <button class="btn sm primary" id="manual-search">${icon("search")}按这些字段搜索</button>
         <span class="muted" id="manual-search-hint" style="font-size:11.5px">会同时查询 4 个音乐源，按匹配度从高到低排列</span>
@@ -554,6 +558,13 @@
     );
     try {
       const track = await api(`/api/tracks/${trackId}`);
+      // 标签为空时按文件名预填歌名/艺术家，避免搜索框空着只能手打
+      const guess = track.filename_guess || {};
+      const titleEmpty = !(track.title || "").trim();
+      const artistEmpty = !(track.artist || "").trim();
+      if (titleEmpty && guess.title) track.title = guess.title;
+      if (artistEmpty && guess.artist) track.artist = guess.artist;
+      current.guessApplied = Boolean((titleEmpty && guess.title) || (artistEmpty && guess.artist));
       current.track = track;
     } catch (err) {
       $("#modal-body").innerHTML = `<div class="empty">读取曲目失败：${esc(err.message)}</div>`;
@@ -562,6 +573,14 @@
     $("#modal-body").innerHTML = panelHtml();
     $("#modal-foot [data-act='close']").addEventListener("click", closeModal);
     $("#manual-search").addEventListener("click", search);
+    $("#manual-swap").addEventListener("click", () => {
+      const title = $("#manual-fields [data-field='title']");
+      const artist = $("#manual-fields [data-field='artist']");
+      if (!title || !artist) return;
+      const tmp = title.value;
+      title.value = artist.value;
+      artist.value = tmp;
+    });
     $("#manual-fields").addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();

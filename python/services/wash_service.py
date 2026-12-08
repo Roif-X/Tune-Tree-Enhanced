@@ -736,14 +736,18 @@ def _needs_destructive(track, actions: dict, settings: dict) -> dict:
 
 
 def _refresh_track_stat(track_id: int, path: str) -> None:
-    """删完标签/封面后同步 size、mtime，避免曲库统计还显示删除前的体积。"""
+    """删完标签/封面后更新体积；故意不写 mtime。
+
+    mtime 保持旧值，下一次「扫描曲库」才会认为文件有变化并重读标签；
+    否则扫描会按 mtime+size 判定未变而跳过，曲库结构永远停在清理前。
+    """
     try:
         stat = os.stat(path)
     except OSError:
         return
     get_db().execute(
-        "UPDATE tracks SET size=?, mtime=? WHERE id=?",
-        (stat.st_size, stat.st_mtime, track_id),
+        "UPDATE tracks SET size=? WHERE id=?",
+        (stat.st_size, track_id),
     )
 
 
@@ -811,10 +815,20 @@ def process_track_metadata(track, actions: dict, settings: dict) -> dict:
                 "track_num": None,
                 "has_cover": 0,
                 "has_lyrics": 0,
+                # 清空后必须断开旧的艺术家/专辑关联，否则曲库预览还挂在原专辑下
+                "artist_id": None,
+                "album_id": None,
+                "track_artist": None,
             },
         )
         _refresh_track_stat(track["id"], track["path"])
         recalc_pending(track["id"])
+        try:
+            from services.scan_service import _cleanup_orphaned_artists_albums
+
+            _cleanup_orphaned_artists_albums(get_current_library_id())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("清理孤立专辑失败: %s", exc)
         return {"changed": True, "message": "已清除全部内嵌元数据"}
 
     del_state = _needs_destructive(track, actions, settings)
